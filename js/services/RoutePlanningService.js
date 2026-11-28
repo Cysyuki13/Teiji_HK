@@ -4,6 +4,7 @@ import { Location } from '../models/Location.js';
 import { TransportMode } from '../models/TransportMode.js';
 import { CONFIG } from '../config.js';
 import { HK_MTR_STATIONS, HK_MTR_LINE_EDGES, HK_KMB_ROUTES_DATA, HK_LRT_STOPS, HK_LRT_EDGES } from '../data/hkStations.js';
+import { KmbStopSeqService } from './KmbStopSeqService.js';
 import { fetchJsonWithCorsFallback } from './CorsFetchService.js';
 
 /**
@@ -24,6 +25,7 @@ export class RoutePlanningService {
     this._groupedRoutes = null;
     this._kmbFromApi = false;
     this._mtrGraph = this._buildMtrGraph();
+    this._kmbSeq = new KmbStopSeqService();
     this._lrtGraph = this._buildLrtGraph();
   }
 
@@ -462,6 +464,16 @@ export class RoutePlanningService {
           if (!this._isWalkingFeasible(hubMtr.loc, feeder.boardStop.loc, 800)) continue;
           if (!this._isWalkingFeasible(feeder.alightStop.loc, destination, 1000)) continue;
 
+          // 接駁巴士也用官方站序（站牌代號＋分段收費）
+          if (feeder.mode === 'bus') {
+            const span = await this._busSeqRide(feeder.route, feeder.serviceType, feeder.boardStop, feeder.alightStop);
+            if (span) {
+              feeder.routeStops = span;
+              feeder.viaStops = span.slice(1, -1);
+              feeder.boardStopId = span[0].id;
+              feeder.alightStopId = span[span.length - 1].id;
+            }
+          }
           const walkToMtrMin = await this._getWalkingMinutes(safeOrigin, oSt.loc);
           const walkToFeederMin = await this._getWalkingMinutes(hubMtr.loc, feeder.boardStop.loc);
           const busRideMin = this._estimateBusLegMinutes(feeder);
@@ -508,6 +520,10 @@ export class RoutePlanningService {
                   direction: feeder.destTc ? `往 ${feeder.destTc}` : `往 ${destination.name}`,
                   boardStop: feeder.boardStop.name,
                   alightStop: feeder.alightStop.name,
+                  viaStops: feeder.viaStops,
+                  routeStops: feeder.routeStops,
+                  boardStopId: feeder.boardStopId ?? feeder.boardStop.stopId,
+                  alightStopId: feeder.alightStopId ?? feeder.alightStop.stopId,
                 }),
                 new RouteSegment({
                   mode: TransportMode.WALK,
@@ -560,6 +576,16 @@ export class RoutePlanningService {
       ? this._findBusToBusTransfer(safeOrigin, destination)
       : null;
     if (busXfer) {
+      // 轉乘的兩段也換成官方站序（站牌代號＋分段收費）
+      for (const part of [busXfer.first, busXfer.second]) {
+        if (part.mode !== 'bus') continue;
+        const span = await this._busSeqRide(part.route, part.serviceType, part.boardStop, part.alightStop);
+        if (!span) continue;
+        part.routeStops = span;
+        part.viaStops = span.slice(1, -1);
+        part.boardStopId = span[0].id;
+        part.alightStopId = span[span.length - 1].id;
+      }
       const w1 = await this._getWalkingMinutes(safeOrigin, busXfer.first.boardStop.loc);
       const b1Min = this._estimateBusLegMinutes(busXfer.first);
       const wMid = await this._getWalkingMinutes(busXfer.first.alightStop.loc, busXfer.second.boardStop.loc);
@@ -587,6 +613,10 @@ export class RoutePlanningService {
               direction: busXfer.first.destTc ? `往 ${busXfer.first.destTc}` : `往 ${busXfer.first.alightStop.name}`,
               boardStop: busXfer.first.boardStop.name,
               alightStop: busXfer.first.alightStop.name,
+              viaStops: busXfer.first.viaStops,
+              routeStops: busXfer.first.routeStops,
+              boardStopId: busXfer.first.boardStopId ?? busXfer.first.boardStop.stopId,
+              alightStopId: busXfer.first.alightStopId ?? busXfer.first.alightStop.stopId,
             }),
             new RouteSegment({
               mode: TransportMode.WALK,
@@ -605,6 +635,10 @@ export class RoutePlanningService {
               direction: busXfer.second.destTc ? `往 ${busXfer.second.destTc}` : `往 ${destination.name}`,
               boardStop: busXfer.second.boardStop.name,
               alightStop: busXfer.second.alightStop.name,
+              viaStops: busXfer.second.viaStops,
+              routeStops: busXfer.second.routeStops,
+              boardStopId: busXfer.second.boardStopId ?? busXfer.second.boardStop.stopId,
+              alightStopId: busXfer.second.alightStopId ?? busXfer.second.alightStop.stopId,
             }),
             new RouteSegment({
               mode: TransportMode.WALK,
@@ -888,6 +922,8 @@ export class RoutePlanningService {
         last.toCode = step.toStation;
         last.minutes += step.minutes;
         last.stopCount += 1;
+        // 記住這條綫依序經過的站（給 3D 站表用）
+        if (Array.isArray(last.stopCodes)) last.stopCodes.push(step.toStation);
       } else {
         legs.push({
           lineCode: step.lineCode,
@@ -897,6 +933,7 @@ export class RoutePlanningService {
           minutes: step.minutes,
           terminus: step.terminus,
           stopCount: 1,
+          stopCodes: [step.fromStation, step.toStation],
         });
       }
     }
@@ -911,6 +948,14 @@ export class RoutePlanningService {
       const fromSt = stationByCode.get(leg.fromCode);
       const toSt = stationByCode.get(leg.toCode);
       if (!fromSt || !toSt) return;
+      // 這條綫在該方向實際依序停靠的站（上車→落車）
+      const codes = leg.stopCodes ?? [leg.fromCode, leg.toCode];
+      const routeStops = codes
+        .map((code) => {
+          const st = stationByCode.get(code);
+          return st ? { id: st.code, name: st.name, lat: st.lat, lng: st.lng } : null;
+        })
+        .filter(Boolean);
       segs.push(
         new RouteSegment({
           mode: TransportMode.MTR,
@@ -923,6 +968,9 @@ export class RoutePlanningService {
           alightStop: toSt.name,
           lineCode: idx === 0 ? originStation.lineCode : leg.lineCode,
           stationCode: idx === 0 ? originStation.code : leg.fromCode,
+          routeStops: routeStops.length >= 2 ? routeStops : null,
+          boardStopId: fromSt.code,
+          alightStopId: toSt.code,
         })
       );
     });
@@ -1360,6 +1408,8 @@ export class RoutePlanningService {
         alightIdx: best.alight.idx,
         boardStop: { stopId: best.board.stopId, name: bLoc.name, loc: bLoc },
         alightStop: { stopId: best.alight.stopId, name: aLoc.name, loc: aLoc },
+        viaStops: this._viaStopsBetween(grp, best.board.idx, best.alight.idx),
+        routeStops: this._fullStopsOf(grp),
       });
     }
 
@@ -1442,6 +1492,8 @@ export class RoutePlanningService {
                     pathMeters: pathMetersFirst,
                     boardStop: { stopId: f.boardStopId, name: f.boardLoc.name, loc: f.boardLoc },
                     alightStop: { stopId: midId, name: midLoc.name, loc: midLoc },
+                    viaStops: this._viaStopsBetween(f.grp, f.boardIdx, i),
+                    routeStops: this._fullStopsOf(f.grp),
                   },
                   second: {
                     route: s.grp.route,
@@ -1452,6 +1504,8 @@ export class RoutePlanningService {
                     pathMeters: pathMetersSecond,
                     boardStop: { stopId: sMidId, name: sMidLoc.name, loc: sMidLoc },
                     alightStop: { stopId: s.alightStopId, name: s.alightLoc.name, loc: s.alightLoc },
+                    viaStops: this._viaStopsBetween(s.grp, j, s.alightIdx),
+                    routeStops: this._fullStopsOf(s.grp),
                   },
                 };
               }
@@ -1462,6 +1516,43 @@ export class RoutePlanningService {
     }
 
     return best;
+  }
+
+  /**
+   * 上車站 → 下車站之間的中途站（不含兩端），供 3D 幾何逐站串接。
+   * @returns {Array<{name:string, lat:number, lng:number}>}
+   */
+  /**
+   * 整條路線（該方向）的完整站序，含未乘搭的站；供 3D 預覽的站表使用。
+   * @returns {Array<{id:string, name:string, lat:number, lng:number}>}
+   */
+  _fullStopsOf(grp) {
+    if (!grp?.stops) return [];
+    const out = [];
+    for (const s of grp.stops) {
+      const loc = this._stopsMap?.get(s.stopId);
+      if (!loc) continue;
+      const lat = Number(loc.lat);
+      const lng = Number(loc.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      out.push({ id: s.stopId, name: loc.name ?? '', lat, lng });
+    }
+    return out;
+  }
+
+  _viaStopsBetween(grp, fromIdx, toIdx) {
+    if (!grp?.stops || fromIdx == null || toIdx == null) return [];
+    const out = [];
+    for (let i = fromIdx + 1; i < toIdx; i += 1) {
+      const id = grp.stops[i]?.stopId;
+      const loc = id != null ? this._stopsMap?.get(id) : null;
+      if (!loc) continue;
+      const lat = Number(loc.lat);
+      const lng = Number(loc.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      out.push({ name: loc.name ?? '', lat, lng });
+    }
+    return out;
   }
 
   _pathMetersAlong(grp, fromIdx, toIdx) {
@@ -1498,7 +1589,52 @@ export class RoutePlanningService {
     return Math.max(3, Math.round(Math.max(byPath, byStops * 0.85)));
   }
 
+
+  /**
+   * 巴士站序（含站牌代號與分段收費）一律以九巴官網接口為準。
+   * 它比 data.etabus 多出「(LT960)」代號與 AirFare，而且一條路線只有幾 KB。
+   * 回傳「上車站 → 落車站」之間的站序；對不上就回 null，維持原本資料。
+   */
+  async _busSeqRide(route, serviceType, board, alight) {
+    const span = await this._kmbSeq.ride({
+      route,
+      serviceType,
+      boardName: board?.name,
+      boardLoc: board?.loc,
+      alightName: alight?.name,
+      alightLoc: alight?.loc,
+    });
+    return span && span.length >= 2 ? span : null;
+  }
+
+  _nearestIn(seq, loc, maxMeters) {
+    const rad = (d) => (d * Math.PI) / 180;
+    let best = -1;
+    let bestD = Infinity;
+    seq.forEach((st, i) => {
+      const dy = (st.lat - loc.lat) * 111320;
+      const dx = (st.lng - loc.lng) * 111320 * Math.cos(rad(loc.lat));
+      const d = Math.hypot(dx, dy);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    return bestD <= maxMeters ? best : -1;
+  }
+
   async _buildKmbSegments(origin, destination, kmb) {
+    // 先用官方站序（帶站牌代號＋分段收費）覆蓋站表與中途站；拿不到就沿用舊資料
+    const seqSpan = kmb.mode === 'bus' ? await this._busSeqRide(kmb.route, kmb.serviceType, kmb.boardStop, kmb.alightStop) : null;
+    if (seqSpan) {
+      kmb = {
+        ...kmb,
+        routeStops: seqSpan,
+        viaStops: seqSpan.slice(1, -1),
+        boardStopId: seqSpan[0].id,
+        alightStopId: seqSpan[seqSpan.length - 1].id,
+      };
+    }
     const walkToStopMin = await this._getWalkingMinutes(origin, kmb.boardStop.loc);
     const busRideMin = this._estimateBusLegMinutes(kmb);
     const walkFromStopMin = await this._getWalkingMinutes(kmb.alightStop.loc, destination);
@@ -1522,6 +1658,10 @@ export class RoutePlanningService {
         direction: kmb.destTc ? `往 ${kmb.destTc}` : `往 ${destination.name}`,
         boardStop: kmb.boardStop.name,
         alightStop: kmb.alightStop.name,
+        viaStops: kmb.viaStops,
+        routeStops: kmb.routeStops,
+        boardStopId: kmb.boardStop.stopId,
+        alightStopId: kmb.alightStop.stopId,
       }),
       new RouteSegment({
         mode: TransportMode.WALK,

@@ -10,6 +10,7 @@
  */
 import { CONFIG } from '../config.js';
 import { buildRouteGeometry } from '../services/RouteGeometryService.js';
+import { KmbStopSeqService } from '../services/KmbStopSeqService.js';
 
 const MODE_LABEL = {
   mtr: '港鐵',
@@ -21,6 +22,11 @@ const MODE_LABEL = {
 };
 
 // 模型以模組位置解析，避免頁面路徑不同時 404
+const KMB_SEQ = new KmbStopSeqService();
+
+const withTimeout = (p, ms) =>
+  Promise.race([p, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+
 const BUNDLED_AVATAR_URL = new URL('../../assets/models/avatar-stick.glb', import.meta.url).href;
 
 const CAM_MODES = ['overview', 'aerial', 'third', 'first'];
@@ -34,6 +40,10 @@ const CSV = {
   lrt: '#c45c26',
   taxi: '#8b8d90',
 };
+
+// 只服務香港：3D 圖磚（地政總署 f2）只覆蓋香港，鏡頭與環繞距離都限制在這個框內，
+// 免得使用者轉到框外去載入一堆不存在的圖磚（純浪費流量與 GPU）。
+const HK_BOUNDS = { west: 113.82, east: 114.46, south: 22.13, north: 22.57 };
 
 const delay = (ms) => new Promise((res) => setTimeout(res, ms));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -58,6 +68,8 @@ export class Route3DPreview {
     this._speedMin = CONFIG.hk3d?.speedMin ?? 0.02;
     this._speedMax = CONFIG.hk3d?.speedMax ?? 1;
     this._offset = 2.2;
+    // 相機朝向：false = 鎖定正北（畫面不會隨路徑方向旋轉）
+    this._followHeading = CONFIG.hk3d?.cameraFollowHeading === true;
     this._speed = clamp(CONFIG.hk3d?.speedDefault ?? 0.35, this._speedMin, this._speedMax);
     this._camMode = 'overview'; // overview | aerial | third | first
     this._avatarModel = null;
@@ -91,6 +103,37 @@ export class Route3DPreview {
   /* Mount / teardown                                                    */
   /* ------------------------------------------------------------------ */
 
+  /**
+   * 巴士／小巴段的站序一律以九巴官網為準（帶站牌代號與分段收費）。
+   * 這裡再補一次，是因為有些方案（轉乘、接駁、後端代理）建立 segment 時
+   * 根本沒有站序，只剩上車站與落車站兩行——面板就會出現「1/2」。
+   */
+  async _hydrateBusSeq(itinerary) {
+    const segs = (itinerary?.segments ?? []).filter((s) => s && s.mode === 'bus');
+    if (!segs.length) return;
+    await Promise.all(
+      segs.map(async (seg) => {
+        if (!seg.route) return;
+        const span = await withTimeout(
+          KMB_SEQ.ride({
+            route: seg.route,
+            serviceType: seg.serviceType,
+            boardName: seg.boardStop ?? seg.from?.name,
+            boardLoc: seg.from ?? null,
+            alightName: seg.alightStop ?? seg.to?.name,
+            alightLoc: seg.to ?? null,
+          }),
+          9000
+        );
+        if (!span || span.length < 2) return;
+        seg.routeStops = span;
+        seg.viaStops = span.slice(1, -1);
+        seg.boardStopId = span[0].id;
+        seg.alightStopId = span[span.length - 1].id;
+      })
+    );
+  }
+
   async open(itinerary, meta = {}) {
     if (this._open) return;
     if (!Route3DPreview.supportsWebGL()) {
@@ -107,11 +150,14 @@ export class Route3DPreview {
     this._mountShell(meta);
     this._playState(false);
 
-    // 幾何與 3D 引擎並行處理，先取路線資料
-    this._geomPromise = buildRouteGeometry(itinerary, {
-      originName: meta.originName,
-      destName: meta.destName,
-    });
+    // 幾何與 3D 引擎並行處理，先取路線資料。
+    // 先補齊站序（九巴官網），再算幾何——幾何要靠逐站折線才不會直線切過山。
+    this._geomPromise = this._hydrateBusSeq(itinerary).then(() =>
+      buildRouteGeometry(itinerary, {
+        originName: meta.originName,
+        destName: meta.destName,
+      })
+    );
 
     try {
       this._status('載入 3D 引擎…', 6);
@@ -120,14 +166,17 @@ export class Route3DPreview {
       this._status('初始化場景…', 16);
       this._initViewer();
 
+      // 圖磚串流與路線幾何並行：幾何通常 1–2 秒內回來，不必等它才開始下載圖磚
       this._status('串流三維地圖…', 20);
+      const tilesPromise = this._loadTileset();
+
       const geom = await this._geomPromise.catch((e) => {
         throw new Error(`路線幾何建立失敗：${e.message}`);
       });
       this._geometry = geom;
       this._applyMeta(geom);
 
-      await this._loadTileset();
+      await tilesPromise;
       await this._frameRoute();
       await this._buildRoute(geom);
 
@@ -146,6 +195,8 @@ export class Route3DPreview {
     this._playState(false);
     cancelAnimationFrame(this._raf);
     clearInterval(this._progressTimer);
+    clearTimeout(this._sseTimer);
+    this._sseTimer = 0;
     document.removeEventListener('keydown', this._onKeyDown);
     document.body.classList.remove('r3d-open');
 
@@ -206,7 +257,24 @@ export class Route3DPreview {
         </div>
       </div>
 
+      <aside class="r3d-ghost" data-stops hidden aria-live="off">
+        <div class="r3d-ghost-head" data-stops-drag title="按住可拖動站表">
+          <span class="r3d-ghost-grip" aria-hidden="true"></span>
+          <span class="r3d-ghost-mode" data-stops-mode>巴士</span>
+          <span class="r3d-ghost-route" data-stops-title>214</span>
+          <span class="r3d-ghost-count" data-stops-count></span>
+          <button type="button" class="r3d-ghost-toggle" data-stops-toggle aria-expanded="false">全站</button>
+          <button type="button" class="r3d-ghost-min" data-stops-min aria-label="收起站表" title="收起站表">–</button>
+        </div>
+        <ol class="r3d-ghost-list" data-stops-list></ol>
+      </aside>
+      <button type="button" class="r3d-ghost-fab" data-stops-fab hidden aria-label="展開站表" title="展開站表">
+        <span class="r3d-ghost-fab-label">站</span>
+        <span class="r3d-ghost-fab-count" data-fab-count>—</span>
+      </button>
+
       <footer class="r3d-hud" data-hud hidden>
+
         <div class="r3d-now">
           <span class="r3d-clock" data-clock>--:--</span>
           <span class="r3d-leg" data-leg></span>
@@ -227,6 +295,7 @@ export class Route3DPreview {
             <span class="r3d-speed-val" data-speed>0.35×</span>
           </div>
           <button type="button" class="r3d-btn" data-cam aria-label="切換鏡頭">總覽</button>
+          <button type="button" class="r3d-btn" data-head aria-label="切換鏡頭朝向">鎖北</button>
           <button type="button" class="r3d-btn" data-replay aria-label="重播">↻</button>
           <span class="r3d-dist" data-dist></span>
         </div>
@@ -251,6 +320,21 @@ export class Route3DPreview {
     this._loadBar = el.querySelector('[data-load-bar]');
     this._error = el.querySelector('[data-error]');
     this._errorText = el.querySelector('[data-error-text]');
+    this._stopsEl = el.querySelector('[data-stops]');
+    this._stopsList = el.querySelector('[data-stops-list]');
+    this._stopsTitle = el.querySelector('[data-stops-title]');
+    this._stopsModeEl = el.querySelector('[data-stops-mode]');
+    this._stopsCountEl = el.querySelector('[data-stops-count]');
+    this._stopsBody = null;
+    this._stopsLegKey = '';
+    this._stopsNowIdx = null;
+    this._stopsExpand = false;
+    this._stopsWindow = '';
+    this._stopsMin = false;
+    this._stopsHasData = false;
+    this._stopsFab = el.querySelector('[data-stops-fab]');
+    this._fabCount = el.querySelector('[data-fab-count]');
+    this._ghostPos = null;
 
     el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => this.close()));
     el.querySelector('[data-retry]')?.addEventListener('click', () => {
@@ -311,6 +395,47 @@ export class Route3DPreview {
     };
     this._syncSpeed();
 
+    const stopsToggle = el.querySelector('[data-stops-toggle]');
+    stopsToggle?.addEventListener('click', () => {
+      // 5 站小窗 ↔ 全線站序（長途路線用得到）
+      this._stopsExpand = !this._stopsExpand;
+      stopsToggle.textContent = this._stopsExpand ? '5站' : '全站';
+      stopsToggle.setAttribute('aria-expanded', this._stopsExpand ? 'true' : 'false');
+      this._stopsEl?.classList.toggle('is-expanded', this._stopsExpand);
+      this._stopsWindow = '';
+      this._hudForce = true;
+      this._tick(performance.now(), true);
+    });
+
+    this._bindGhostDrag();
+
+    el.querySelector('[data-stops-min]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._setStopsMin(true);
+    });
+    this._stopsFab?.addEventListener('click', () => this._setStopsMin(false));
+
+    this._stopsList?.addEventListener('click', (e) => {
+      const li = e.target?.closest?.('[data-stop-i]');
+      if (!li || !this._geometry) return;
+      const leg = this._stopsBody;
+      const i = Number(li.getAttribute('data-stop-i'));
+      const frac = leg?.__stopFrac?.[i];
+      if (!Number.isFinite(frac)) return;
+      const d = leg.startDistance + frac * leg.distance;
+      this._progress = clamp(d / (this._totalDistance || 1), 0, 1);
+      this._playState(false);
+      this._freeCam = false;
+      this._camSmooth = null;
+      this._tick(performance.now(), true);
+    });
+
+    const headBtn = el.querySelector('[data-head]');
+    headBtn?.addEventListener('click', () => {
+      this._followHeading = !this._followHeading;
+      this._syncHeadingBtn();
+    });
+
     camBtn.addEventListener('click', () => {
       if (this._freeCam) {
         this._applyMode(this._camMode);
@@ -334,6 +459,11 @@ export class Route3DPreview {
       this._camSmooth = null;
       this._tick(0, true);
     });
+  }
+
+  _syncHeadingBtn() {
+    const btn = this._el?.querySelector('[data-head]');
+    if (btn) btn.textContent = this._followHeading ? '跟路' : '鎖北';
   }
 
   _fmtSpeed(v) {
@@ -434,7 +564,7 @@ export class Route3DPreview {
     scene.fog.enabled = false;
     scene.postProcessStages.fxaa.enabled = false;
     scene.screenSpaceCameraController.minimumZoomDistance = 6;
-    scene.screenSpaceCameraController.maximumZoomDistance = 4000;
+    scene.screenSpaceCameraController.maximumZoomDistance = 3200;
 
     // 固定主光，避免以真實時鐘（例如夜間）令場景全黑
     scene.light = new Cesium.DirectionalLight({
@@ -478,8 +608,48 @@ export class Route3DPreview {
     ssc.inertiaZoom = 0;
   }
 
+  /** 把經緯度夾在香港範圍內（相機中心用，避免轉到深圳／外海） */
+  _clampHK(lng, lat) {
+    return {
+      lng: clamp(Number(lng) || HK_BOUNDS.east, HK_BOUNDS.west, HK_BOUNDS.east),
+      lat: clamp(Number(lat) || HK_BOUNDS.south, HK_BOUNDS.south, HK_BOUNDS.north),
+    };
+  }
+
+  /** 閒置 / 移動中的細節層級：移動時放粗，省下大量圖磚請求和 GPU 畫量 */
+  _idleSse() {
+    return this._isMobile ? 30 : 18;
+  }
+
+  _moveSse() {
+    return this._isMobile ? 42 : 26;
+  }
+
+  _setSse(px) {
+    if (!this._tileset || !Number.isFinite(px)) return;
+    if (this._tileset.maximumScreenSpaceError === px) return;
+    this._tileset.maximumScreenSpaceError = px;
+  }
+
+  /** 播放時放粗、停下 1.2 秒後再回細；避免一直用最高精度跑全港圖磚 */
+  _applyMovingSse(moving) {
+    if (!this._tileset) return;
+    if (moving) {
+      clearTimeout(this._sseTimer);
+      this._sseTimer = 0;
+      this._setSse(this._moveSse());
+      return;
+    }
+    if (this._sseTimer) return;
+    this._sseTimer = setTimeout(() => {
+      this._sseTimer = 0;
+      this._setSse(this._idleSse());
+    }, 1200);
+  }
+
   _orbitDistRange(mode) {
-    if (mode === 'overview') return [300, 16000];
+    // 總覽最多退到 3.2 km，整個視野仍留在香港；再遠只會看到空白與低層圖磚
+    if (mode === 'overview') return [300, 3200];
     if (mode === 'aerial') return [120, 1400];
     if (mode === 'third') return [2.2, 18];
     return [0.3, 4];
@@ -629,7 +799,9 @@ export class Route3DPreview {
     const url = `${CONFIG.hk3d.tilesetUrl}?key=${encodeURIComponent(key)}`;
 
     this._tileset = await Cesium.Cesium3DTileset.fromUrl(url, {
-      maximumScreenSpaceError: this._isMobile ? 30 : 18,
+      // 第一幀先要「快」：用粗層級（約 4 倍少的圖磚）先出畫面，
+      // 貼地取樣也只在粗層級需要，載入完成後才切回 _idleSse()。
+      maximumScreenSpaceError: this._isMobile ? 44 : 28,
       cacheBytes: 268435456,
       maximumCacheOverflowBytes: 67108864,
       skipLevelOfDetail: true,
@@ -665,13 +837,13 @@ export class Route3DPreview {
         };
         this._tileset.initialTilesLoaded.addEventListener(handler);
       }),
-      delay(12000),
+      delay(6000),
     ]);
     clearInterval(this._progressTimer);
     this._progressTimer = 0;
 
     // 全港圖磚不會一次載完，等目前視野穩定即可
-    await Promise.race([delay(1500), new Promise((r) => this._tileset.allTilesLoaded.addEventListener(() => r()))]);
+    await Promise.race([delay(500), new Promise((r) => this._tileset.allTilesLoaded.addEventListener(() => r()))]);
   }
 
   async _frameRoute() {
@@ -688,21 +860,13 @@ export class Route3DPreview {
     );
 
     this._status('對焦路線走廊…', 74);
-    // 不以單一 flyTo 完成事件作唯一條件：低幀率裝置上可能延遲很久
-    await Promise.race([
-      new Promise((resolve) => {
-        this._viewer.camera.flyTo({
-          destination: rect,
-          orientation: { heading: 0, pitch: Cesium.Math.toRadians(-58), roll: 0 },
-          duration: 1.2,
-          complete: resolve,
-          cancel: resolve,
-        });
-      }),
-      delay(2600),
-    ]);
+    // 直接 setView：開場的飛行動畫只會多等 1–2 秒，而且低幀率裝置上完成事件常不觸發
+    this._viewer.camera.setView({
+      destination: rect,
+      orientation: { heading: 0, pitch: Cesium.Math.toRadians(-58), roll: 0 },
+    });
 
-    await Promise.race([delay(900), new Promise((r) => this._tileset.allTilesLoaded.addEventListener(() => r()))]);
+    await Promise.race([delay(400), new Promise((r) => this._tileset.allTilesLoaded.addEventListener(() => r()))]);
   }
 
   /* ------------------------------------------------------------------ */
@@ -760,7 +924,7 @@ export class Route3DPreview {
 
     // 等這個高度／視角的圖磚到位，之後取的貼地高度才與播放時一致
     await Promise.race([
-      delay(1200),
+      delay(700),
       new Promise((r) => this._tileset?.allTilesLoaded.addEventListener(() => r())),
     ]);
   }
@@ -790,7 +954,7 @@ export class Route3DPreview {
       destination: Cesium.Cartesian3.fromDegrees(mid.lng, mid.lat, base + 260),
       orientation: { heading: Number.isFinite(heading) ? heading : 0, pitch: Cesium.Math.toRadians(-74), roll: 0 },
     });
-    await this._waitTiles(1100);
+    await this._waitTiles(500);
     for (const p of pts) {
       const h = this._sampleHeight(p.lng, p.lat);
       if (h != null) p.h = h;
@@ -834,7 +998,8 @@ export class Route3DPreview {
       }
     }
 
-    const MAX = 420;
+    // 貼地取樣只需要「夠用」的解析度：260 個探針在 0.45 坡度限制下已足夠平滑
+    const MAX = 260;
     const stride = Math.max(1, Math.ceil(all.length / MAX));
     const picked = [];
     for (let k = 0; k < all.length; k += stride) picked.push({ ...all[k], h: null });
@@ -872,14 +1037,17 @@ export class Route3DPreview {
       return out;
     };
 
-    for (let round = 0; round < 3; round += 1) {
+    // 取樣期間用粗層級：同樣的視野只需 1/4 的圖磚，開場時間大幅縮短
+    this._setSse(this._isMobile ? 64 : 44);
+
+    for (let round = 0; round < 2; round += 1) {
       const list = suspects();
       if (!list.length) break;
 
       const clusters = [];
       let cur = null;
       let lastIdx = -99;
-      const gap = Math.max(4, stride * 5);
+      const gap = Math.max(24, stride * 10);
       for (const p of list) {
         const idx = picked.indexOf(p);
         if (!cur || idx - lastIdx > gap) {
@@ -892,7 +1060,9 @@ export class Route3DPreview {
       }
 
       this._status(`補拍 ${round + 1}：${clusters.length} 段`, 88);
-      for (const cl of clusters.slice(0, 10)) {
+      this._setSse(this._isMobile ? 48 : 32);
+      // 每輪最多 5 個鏡位，每個鏡位覆蓋 ~700 m 半徑，鄰近的群已在上面的 gap 合併
+      for (const cl of clusters.slice(0, 5)) {
         await this._reshoot(cl.pts);
       }
     }
@@ -979,6 +1149,8 @@ export class Route3DPreview {
     this._status('貼合地面高度…', 84);
     await this._warmUpCamera(geom);
     const groundOk = await this._sampleGround(geom);
+    // 貼地完成後才需要細節：回到閒置精度
+    this._setSse(this._idleSse());
     this._floating = !groundOk;
     this._baseOffset = this._floating ? 26 : 2.2;
     this._offset = this._baseOffset;
@@ -1235,10 +1407,9 @@ export class Route3DPreview {
 
   _cameraGoal(cur) {
     const total = this._totalDistance;
-    const heading = this._bearing(
-      this._pointAt(Math.max(0, this._dist - 2.5)),
-      this._pointAt(Math.min(total, this._dist + 7))
-    );
+    const ll = this._clampHK(cur.lng, cur.lat);
+    cur = { ...cur, lng: ll.lng, lat: ll.lat };
+    const heading = this._cameraHeading();
 
     // 所有鏡頭（含總覽）都以「角色」目前位置為旋轉中心
     if (this._camMode === 'overview') {
@@ -1300,10 +1471,11 @@ export class Route3DPreview {
     const cLat = (b.minLat + b.maxLat) / 2;
     const cLng = (b.minLng + b.maxLng) / 2;
     const mid = this._pointAt(this._totalDistance / 2);
-    const heading = this._bearing(this._pointAt(0), this._pointAt(this._totalDistance));
-    const target = Cesium.Cartesian3.fromDegrees(cLng, cLat, mid.h + (Number.isFinite(this._offset) ? this._offset : 0));
+    const heading = this._cameraHeading();
+    const ll = this._clampHK(cLng, cLat);
+    const target = Cesium.Cartesian3.fromDegrees(ll.lng, ll.lat, mid.h + (Number.isFinite(this._offset) ? this._offset : 0));
     if (![target.x, target.y, target.z, heading].every(Number.isFinite)) return;
-    let range = Math.max(900, this._totalDistance * 0.45);
+    let range = clamp(this._totalDistance * 0.45, 900, 3200);
     for (let i = 0; i < 5; i += 1) {
       try {
         cam.lookAt(
@@ -1332,7 +1504,7 @@ export class Route3DPreview {
         if (spanX <= 0 || spanY <= 0) break;
         const need = Math.max(spanX / 0.8, spanY / 0.7);
         if (need <= 1) break;
-        range = Math.min(24000, range * Math.min(2.2, need));
+        range = Math.min(3200, range * Math.min(2.2, need));
       } catch {
         break;
       }
@@ -1345,6 +1517,7 @@ export class Route3DPreview {
     this._camMode = CAM_MODES.includes(mode) ? mode : 'overview';
     const btn = this._el?.querySelector('[data-cam]');
     if (btn) btn.textContent = CAM_LABEL[this._camMode];
+    this._syncHeadingBtn();
 
     const base = this._baseOffset ?? 28;
     const offset =
@@ -1465,6 +1638,7 @@ export class Route3DPreview {
     // 相機完全由本模組接管：每幀重申關閉 Cesium 原生操作，
     // 否則拖曳會退回「繞地球／地圖中心」旋轉
     this._lockController();
+    this._applyMovingSse(this._playing);
 
     if (this._playing && !force) {
       if (!this._lastTs) this._lastTs = ts;
@@ -1548,7 +1722,10 @@ export class Route3DPreview {
     if (!this._el) return;
     // HUD 每幀都改 DOM（querySelector + textContent）會拖低 fps，8 Hz 已足夠
     const now = performance.now();
-    if (!this._hudForce && now - (this._hudTs ?? 0) < 120) return;
+    // 強制同步（例如切換站表展開）只跳過一次節流，否則會變成每幀都改 DOM
+    const force = this._hudForce === true;
+    this._hudForce = false;
+    if (!force && now - (this._hudTs ?? 0) < 120) return;
     this._hudTs = now;
     const scrub = this._el.querySelector('[data-scrub]');
     if (scrub && document.activeElement !== scrub) scrub.value = String(Math.round(this._progress * 1000));
@@ -1560,6 +1737,309 @@ export class Route3DPreview {
     const legLabel = cur.leg ? this._legText(cur.leg) : '';
     const legEl = this._el.querySelector('[data-leg]');
     if (legEl && legEl.textContent !== legLabel) legEl.textContent = legLabel;
+
+    this._syncStopsList(cur);
+  }
+
+  /**
+   * 左側「幽靈站表」：永遠只顯示 5 行 —— 目前所在站的前兩站、本站、後兩站。
+   * 巴士／港鐵（以及小巴、輕鐵，只要有站序資料）都適用；步行段自動隱藏。
+   * 按「全站」可切換成整條路線的站序（可滾動）。
+   */
+  _syncStopsList(cur) {
+    const panel = this._stopsEl;
+    const list = this._stopsList;
+    if (!panel || !list) return;
+
+    const leg = cur?.leg;
+    const stops = leg?.routeStops ?? [];
+    if (!leg || stops.length < 2) {
+      this._stopsHasData = false;
+      panel.hidden = true;
+      if (this._stopsFab) this._stopsFab.hidden = !this._stopsMin;
+      this._stopsBody = null;
+      this._stopsLegKey = '';
+      this._stopsWindow = '';
+      // 有站序需求卻拿不到資料時留一行記錄，方便回報（每條 leg 只印一次）
+      if (leg && ['bus', 'minibus', 'mtr', 'lrt'].includes(leg.mode)) {
+        const diagKey = `${leg.startDistance}|${leg.mode}`;
+        if (this._stopsDiagKey !== diagKey) {
+          this._stopsDiagKey = diagKey;
+          console.info('[3D] 此路段沒有站序資料，站表無法顯示：', leg.mode, leg.route);
+        }
+      }
+      return;
+    }
+    this._stopsHasData = true;
+    panel.hidden = this._stopsMin;
+
+    const boardId = leg.boardStopId;
+    const alightId = leg.alightStopId;
+    let boardIdx = boardId ? stops.findIndex((st) => String(st.id) === String(boardId)) : -1;
+    let alightIdx = alightId ? stops.findIndex((st) => String(st.id) === String(alightId)) : -1;
+    if (alightIdx < 0) {
+      // 小巴等沒有 stop id 時，用座標最近的中途站作替代
+      const lastVia = (leg.viaStops ?? [])[leg.viaStops?.length - 1];
+      if (lastVia) alightIdx = this._nearestStopIndex(stops, lastVia);
+    }
+    if (boardIdx < 0 && String(stops[0]?.id ?? '') === '__board') boardIdx = 0;
+    if (alightIdx < 0 && String(stops[stops.length - 1]?.id ?? '') === '__alight') alightIdx = stops.length - 1;
+    if (boardIdx < 0) {
+      const firstVia = (leg.viaStops ?? [])[0];
+      if (firstVia) boardIdx = this._nearestStopIndex(stops, firstVia);
+    }
+
+    // 每站沿線的累積比例：把站投影到折線的最近點，取那一點的累積距離。
+    // 用站與站之間的直線距離估比例會跟實際路徑長度有偏差，越長的線偏差越大，
+    // 走著走著就會「卡」在某個站不再前進。
+    if (!leg.__stopFrac) {
+      const coords = leg.coordinates ?? [];
+      const cum = [0];
+      for (let i = 1; i < coords.length; i += 1) {
+        cum.push(cum[i - 1] + this._meterDelta(coords[i - 1], coords[i]));
+      }
+      const total = cum[cum.length - 1] || 1;
+      let searchFrom = 0;
+      leg.__stopFrac = stops.map((st) => {
+        let best = searchFrom;
+        let bestD = Infinity;
+        for (let i = searchFrom; i < coords.length; i += 1) {
+          const d = this._meterDelta(coords[i], st);
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        }
+        searchFrom = best;
+        return clamp(cum[best] / total, 0, 1);
+      });
+      // 站序一定遞增（投影偶爾會抖在同一點）
+      for (let i = 1; i < leg.__stopFrac.length; i += 1) {
+        if (leg.__stopFrac[i] < leg.__stopFrac[i - 1]) leg.__stopFrac[i] = leg.__stopFrac[i - 1];
+      }
+    }
+
+    // 目前所在：用「沿線已完成的比例」找最後一個已通過的站。
+    // 比純直線距離穩定得多——兩站貼很近時不會來回跳，也一定是往前走。
+    const legStart = leg.startDistance ?? 0;
+    const legLen = Math.max(1, (leg.endDistance ?? legStart + (leg.distance || 1)) - legStart);
+    const p = clamp((this._dist - legStart) / legLen, 0, 1);
+    let nowIdx = 0;
+    const fracs = leg.__stopFrac;
+    for (let i = 0; i < stops.length; i += 1) {
+      if (fracs[i] <= p + 1e-4) nowIdx = i;
+      else break;
+    }
+
+    const key = `${leg.startDistance}|${stops.length}|${leg.route ?? ''}`;
+    const modeLabel = MODE_LABEL[leg.mode] ?? leg.mode;
+    const routeLabel = String(leg.route ?? '').replace(/\s*號巴士$/, '') || modeLabel;
+
+    if (this._stopsLegKey !== key) {
+      this._stopsLegKey = key;
+      this._stopsBody = leg;
+      this._stopsWindow = '';
+      if (this._stopsModeEl) this._stopsModeEl.textContent = modeLabel;
+      this._stopsTitle.textContent = routeLabel;
+    } else if (this._stopsModeEl && this._stopsModeEl.textContent !== modeLabel) {
+      this._stopsModeEl.textContent = modeLabel;
+    }
+
+    const countText = `${nowIdx + 1}/${stops.length}`;
+    if (this._stopsCountEl && this._stopsCountEl.textContent !== countText) {
+      this._stopsCountEl.textContent = countText;
+    }
+    if (this._stopsFab) {
+      this._stopsFab.hidden = !this._stopsMin;
+      this._fabCount.textContent = countText;
+    }
+
+    const windowKey = `${key}|${nowIdx}|${boardIdx}|${alightIdx}|${this._stopsExpand ? 'all' : 'win'}`;
+    if (this._stopsWindow === windowKey) return;
+    this._stopsWindow = windowKey;
+
+    // 五行各有固定欄位：序號 / 站名 / 上落 / 站牌代號 / 分段收費。
+    // 用 grid 對齊，代號與價錢才不會隨站名長短左右浮動。
+    const rowHtml = (i, cls) => {
+      const st = stops[i];
+      const tag = i === boardIdx ? '上' : i === alightIdx ? '落' : '';
+      return `<li class="r3d-ghost-row ${cls}" data-stop-i="${i}">
+        <span class="r3d-ghost-idx">${i + 1}</span>
+        <span class="r3d-ghost-name">${this._escHtml(st?.name ?? '')}</span>
+        <span class="r3d-ghost-tag">${tag ? `<em>${tag}</em>` : ''}</span>
+        <span class="r3d-ghost-code">${st?.code ? this._escHtml(st.code) : ''}</span>
+        <span class="r3d-ghost-fare">${Number(st?.fare) > 0 ? `$${Number(st.fare).toFixed(1)}` : ''}</span>
+      </li>`;
+    };
+
+    if (this._stopsExpand) {
+      list.innerHTML = stops
+        .map((_, i) => {
+          const cls = [];
+          if (i >= boardIdx && boardIdx >= 0) cls.push('is-ride');
+          if (i < nowIdx) cls.push('is-past');
+          if (i === nowIdx) cls.push('is-now');
+          return rowHtml(i, cls.join(' '));
+        })
+        .join('');
+      const nowRow = list.querySelector('.r3d-ghost-row.is-now');
+      if (nowRow) {
+        // 只滾動這個清單，不要用 scrollIntoView（它會把整個 3D 頁面一起捲走）
+        list.scrollTop = Math.max(0, nowRow.offsetTop - list.clientHeight / 2 + nowRow.offsetHeight / 2);
+      }
+      return;
+    }
+
+    // 5 行小窗：nowIdx-2 … nowIdx+2；出界用虛位補齊，面板高度不會跳
+    const rows = [];
+    for (let k = -2; k <= 2; k += 1) {
+      const i = nowIdx + k;
+      if (i < 0 || i >= stops.length) {
+        rows.push(`<li class="r3d-ghost-row is-void"><span class="r3d-ghost-idx"></span><span class="r3d-ghost-name">—</span><span class="r3d-ghost-tag"></span><span class="r3d-ghost-code"></span><span class="r3d-ghost-fare"></span></li>`);
+        continue;
+      }
+      const cls = [];
+      if (k < 0) cls.push('is-past');
+      if (k === 0) cls.push('is-now');
+      if (k > 0) cls.push('is-next');
+      if (i === boardIdx) cls.push('is-board');
+      if (i === alightIdx) cls.push('is-alight');
+      rows.push(rowHtml(i, cls.join(' ')));
+    }
+    list.innerHTML = rows.join('');
+  }
+
+  /* ---------------- 幽靈站表：收起成小圓 / 可拖動 ---------------- */
+
+  _setStopsMin(min) {
+    this._stopsMin = !!min;
+    // 收起一定要變成一顆圓：就算這一刻剛好沒有站序資料，圓也要在，
+    // 否則使用者只會看到面板「消失」，沒有東西可以按回來。
+    if (this._stopsEl) this._stopsEl.hidden = this._stopsMin || !this._stopsHasData;
+    if (this._stopsFab) this._stopsFab.hidden = !this._stopsMin;
+    this._hudForce = true;
+  }
+
+  /**
+   * 按住表頭可以拖動站表（手機上就是拖，桌面上是按住滑鼠），
+   * 位置存在 localStorage，下次開 3D 就在同一處；圓形按鈕跟同一錨點。
+   */
+  _bindGhostDrag() {
+    const panel = this._stopsEl;
+    const head = panel?.querySelector('[data-stops-drag]');
+    if (!panel || !head) return;
+    this._restoreGhostPos();
+
+    let drag = null;
+    const end = () => {
+      if (!drag) return;
+      drag = null;
+      panel.classList.remove('is-dragging');
+      if (this._ghostPos) {
+        try {
+          globalThis.localStorage?.setItem('teiji.r3d.ghostpos', JSON.stringify(this._ghostPos));
+        } catch {
+          /* 配額不足就只在這次生效 */
+        }
+      }
+    };
+
+    head.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      const rect = panel.getBoundingClientRect();
+      drag = { id: e.pointerId, dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+      try {
+        head.setPointerCapture(e.pointerId);
+      } catch {
+        /* 合成事件或已失效的 pointer，不影響拖動 */
+      }
+      panel.classList.add('is-dragging');
+      e.preventDefault();
+    });
+    head.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const stage = this._el?.getBoundingClientRect();
+      if (!stage) return;
+      const w = panel.offsetWidth || 192;
+      const h = panel.offsetHeight || 120;
+      const x = clamp(e.clientX - stage.left - drag.dx, 6, Math.max(6, stage.width - w - 6));
+      const y = clamp(e.clientY - stage.top - drag.dy, 6, this._ghostMaxY(h, stage));
+      this._ghostPos = { x, y };
+      this._applyGhostPos();
+    });
+    head.addEventListener('pointerup', end);
+    head.addEventListener('pointercancel', end);
+    head.addEventListener('lostpointercapture', end);
+  }
+
+  _applyGhostPos() {
+    const panel = this._stopsEl;
+    if (!panel || !this._ghostPos) return;
+    panel.classList.add('is-dragged');
+    panel.style.left = `${this._ghostPos.x}px`;
+    panel.style.top = `${this._ghostPos.y}px`;
+    panel.style.transform = 'none';
+    const fab = this._stopsFab;
+    if (fab) {
+      const stage = this._el?.getBoundingClientRect();
+      const size = 46;
+      const x = stage ? clamp(this._ghostPos.x, 6, Math.max(6, stage.width - size - 6)) : this._ghostPos.x;
+      const y = stage ? clamp(this._ghostPos.y, 6, this._ghostMaxY(size, stage)) : this._ghostPos.y;
+      fab.classList.add('is-floating');
+      fab.style.left = `${x}px`;
+      fab.style.top = `${y}px`;
+      fab.style.transform = 'none';
+    }
+  }
+
+  /** 拖動的下限：不要壓到播放器（HUD）上，否則站表會蓋住時間條 */
+  _ghostMaxY(heightPx, stage) {
+    const hud = this._hud && !this._hud.hidden ? this._hud.getBoundingClientRect() : null;
+    const limit = hud ? hud.top - stage.top - heightPx - 10 : stage.height - heightPx - 6;
+    return Math.max(6, limit);
+  }
+
+  _restoreGhostPos() {
+    try {
+      const raw = globalThis.localStorage?.getItem('teiji.r3d.ghostpos');
+      if (!raw) return;
+      const pos = JSON.parse(raw);
+      if (Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) {
+        this._ghostPos = { x: pos.x, y: pos.y };
+        this._applyGhostPos();
+      }
+    } catch {
+      /* 壞資料就當沒存過 */
+    }
+  }
+
+  /** 兩點之間的近似米數（短距離用平面近似已足夠） */
+  _meterDelta(a, b) {
+    if (!a || !b) return 0;
+    const rad = (d) => (d * Math.PI) / 180;
+    const dy = (b.lat - a.lat) * 111320;
+    const dx = (b.lng - a.lng) * 111320 * Math.cos(rad((a.lat + b.lat) / 2));
+    return Math.hypot(dx, dy);
+  }
+
+  _nearestStopIndex(stops, point) {
+    let best = 0;
+    let bestD = Infinity;
+    const rad = (d) => (d * Math.PI) / 180;
+    for (let i = 0; i < stops.length; i += 1) {
+      const dy = (stops[i].lat - point.lat) * 111320;
+      const dx = (stops[i].lng - point.lng) * 111320 * Math.cos(rad(point.lat));
+      const d = Math.hypot(dx, dy);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  _escHtml(str) {
+    return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   }
 
   _legText(leg) {
@@ -1568,6 +2048,20 @@ export class Route3DPreview {
       ? `${leg.route ? `${leg.route} ` : ''}${leg.fromName} → ${leg.toName}`
       : `${leg.fromName} → ${leg.toName}`;
     return `${mode} · ${name} · ${leg.minutes} 分鐘`;
+  }
+
+  /**
+   * 相機朝向。預設鎖定正北（0）＝畫面不會隨行進方向一路旋轉；
+   * 只有 CONFIG.hk3d.cameraFollowHeading === true 才回復「跟著路走」。
+   */
+  _cameraHeading() {
+    if (this._followHeading === true) {
+      return this._bearing(
+        this._pointAt(Math.max(0, this._dist - 2.5)),
+        this._pointAt(Math.min(this._totalDistance ?? 0, this._dist + 7))
+      );
+    }
+    return 0;
   }
 
   _bearing(a, b) {

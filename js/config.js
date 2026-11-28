@@ -1,4 +1,10 @@
 export const CONFIG = {
+  // 應用版本：設定頁會顯示，並與 index.html 的 ?v= / sw.js 的 CACHE 保持一致
+  appVersion: 'v61',
+  appVersionDate: '2026-11-29',
+  // 快取名稱（sw.js 內為字面值，兩邊要保持一致；設定頁用它算 3D 圖磚快取大小）
+  cacheNames: { app: 'teiji-hk-v61', tiles: 'teiji-3d-tiles-v1' },
+
   // true = 啟用多模式動態最短時間規劃；false = 透過後端代理調用 Wheels Router
   useRealTransitApi: true,
 
@@ -18,8 +24,18 @@ export const CONFIG = {
   kmbStaticCacheTtlMs: 24 * 60 * 60 * 1000,
 
   // 香港官方 API 與開源地圖端點
-  hkGeoDataSearchApi: 'https://geodata.gov.hk/gs/api/v1.0.0/locationSearch',
-  hkGeoDataRevApi: 'https://geodata.gov.hk/gs/api/v1.0.0/locationReverse',
+  // 地圖.gov.hk（地政總署 GeoInfo Map）位置搜尋：免 key、CORS *、回傳 HK1980 x/y
+  // 注意：主機是 www.map.gov.hk，不是 geodata.gov.hk（後者根本解析不到）
+  hkGeoDataSearchApi: 'https://www.map.gov.hk/gs/api/v1.0.0/locationSearch',
+  // 地政總署「地址查詢服務」(ALS)：全港門牌／大廈官方地址庫，免 key、支援 CORS（XML）
+  alsLookupApi: 'https://www.als.gov.hk/lookup',
+  // Photon（komoot，基於 OSM）：POI／街道名稱，免 key、支援 CORS（JSON）
+  photonApi: 'https://photon.komoot.io',
+  photonReverseApi: 'https://photon.komoot.io/reverse',
+  // 只查香港範圍（west,south,east,north）
+  hkBBox: [113.82, 22.13, 114.46, 22.57],
+  // 地圖.gov.hk 沒有公開的逆地理端點（locationReverse 回 404），逆地理只用 Photon
+  hkGeoDataRevApi: null,
   mtrApi: 'https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php',
   kmbApi: 'https://data.etabus.gov.hk/v1/transport/kmb',
   // Local dev proxy (server.js). Browser calls this to avoid KMB CORS.
@@ -30,10 +46,12 @@ export const CONFIG = {
   lrtGraphJson: 'data/lrt/graph.json',
   nominatimApi: 'https://nominatim.openstreetmap.org/search',
   osrmWalkApi: 'https://router.project-osrm.org/route/v1/foot',
-  corsProxies: [
-    'https://api.allorigins.win/raw?url=',
-    'https://corsproxy.io/?url=',
-  ],
+  // 公開 CORS 代理（多數已失效：corsproxy.io 要 key、allorigins 對雙重編碼回 400）
+  corsProxies: ['https://api.allorigins.win/raw?url='],
+  // 搜尋／規劃用的資料源全部自帶 CORS，預設不再經代理，免得每次失敗都在 console 噴錯
+  corsProxyEnabled: false,
+  // 某資料源連續失敗後，暫時跳過（毫秒）
+  sourceFailureCooldownMs: 5 * 60 * 1000,
 
   // ── 3D 沿路預覽（地政總署「可視化三維地圖」+ Cesium 3D Tiles）────────────
   // 圖磚服務由 Lands Department 提供，僅在按下「3D 沿路預覽」時才載入。
@@ -52,6 +70,8 @@ export const CONFIG = {
     avatarHeightMeters: 1.75,
     // 內建模型以米建模，原始高度 1.75 m
     avatarNativeHeight: 1.75,
+    // 相機是否跟著行進方向轉（false = 鎖定正北，畫面不會一路旋轉）
+    cameraFollowHeading: false,
     // 播放速度滑桿：0–100 以指數映射 speedMin → speedMax
     speedMin: 0.02,
     speedMax: 1,

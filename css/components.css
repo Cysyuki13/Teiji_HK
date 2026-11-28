@@ -1909,6 +1909,19 @@ body.hk-map-fullscreen-lock { overflow: hidden; }
   flex-direction: column;
   gap: 6px;
 }
+.combo-filter-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 14px;
+  border-top: 1px solid var(--line);
+  background: rgba(10, 11, 13, 0.9);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+}
+.combo-filter-footer .btn {
+  justify-content: center;
+  font-size: 12px;
+}
 .combo-filter-item {
   display: flex;
   align-items: center;
@@ -2394,3 +2407,129 @@ body.hk-map-fullscreen-lock { overflow: hidden; }
   border-color: var(--line);
 }
 .card-badge.badge-chosen { display: none; }
+
+/* ── Settings: version & cache ─────────────────────────────── */
+.settings-version-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 1px solid var(--line);
+  margin-bottom: 10px;
+}
+.settings-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.settings-version-row:last-child { border-bottom: none; }
+.settings-version-key {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.settings-version-val {
+  font-family: var(--mono);
+  color: var(--text);
+  text-align: right;
+  word-break: break-word;
+}
+.settings-version-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+.settings-version-note-ok strong,
+.settings-version-note-ok { color: #6faf7a; }
+.settings-version-note-warn { color: #d47a8a; }
+.settings-version-card code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+
+/* ---- 「搭乘」標籤：一眼看到要搭哪條線 / 幾號車 ---- */
+.itinerary-take-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+
+.itinerary-take-row::-webkit-scrollbar {
+  display: none;
+  height: 0;
+}
+
+.take-lead {
+  flex: 0 0 auto;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--text-faint);
+  text-transform: uppercase;
+}
+
+.take-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  width: max-content;
+}
+
+.take-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border: 1px solid rgba(216, 162, 74, 0.75);
+  background: rgba(216, 162, 74, 0.13);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.take-chip .take-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.take-chip .take-icon img {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.take-chip.take-mtr {
+  border-color: rgba(200, 16, 46, 0.55);
+  background: rgba(200, 16, 46, 0.12);
+  color: #f08a94;
+}
+
+.take-chip.take-minibus {
+  border-color: rgba(22, 163, 74, 0.5);
+  background: rgba(22, 163, 74, 0.12);
+  color: #7fd6a0;
+}
+
+.take-chip.take-lrt {
+  border-color: rgba(196, 92, 38, 0.6);
+  background: rgba(196, 92, 38, 0.14);
+  color: #e69164;
+}

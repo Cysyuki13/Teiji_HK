@@ -323,6 +323,35 @@ async function osrmRoute(profile, points, timeoutMs = 7000) {
   }
 }
 
+/**
+ * 多點路徑：OSRM 公共伺服器對單次請求的途經點數量有限制，這裡把長鏈
+ * （例如 40 個巴士中途站）切成每段 9 點的視窗並行查詢，再把折線接起來。
+ */
+async function osrmRouteChain(profile, points, { chunk = 9, timeoutMs = 8000 } = {}) {
+  const pts = uniqPoints(points);
+  if (pts.length < 2) return null;
+  if (pts.length <= chunk) return osrmRoute(profile, pts, timeoutMs);
+
+  const slices = [];
+  for (let i = 0; i < pts.length - 1; i += chunk - 1) {
+    const part = pts.slice(i, Math.min(pts.length, i + chunk));
+    if (part.length >= 2) slices.push(part);
+  }
+
+  const parts = await Promise.all(slices.map((sl) => osrmRoute(profile, sl, timeoutMs)));
+  if (parts.some((x) => !x)) return null;
+
+  const out = [];
+  for (const part of parts) {
+    for (const c of part) {
+      const last = out[out.length - 1];
+      if (last && haversine(last, c) < 1) continue;
+      out.push(c);
+    }
+  }
+  return out.length >= 2 ? out : null;
+}
+
 /* ------------------------------------------------------------------ */
 /* Leg building                                                        */
 /* ------------------------------------------------------------------ */
@@ -332,6 +361,33 @@ function locationPoint(loc) {
   const lng = Number(loc?.lng);
   if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
   return resolvePoint(loc?.name);
+}
+
+/**
+ * 有些路線來源（個別轉乘組合、API 暫時失效）只帶 viaStops 或整批沒有站序，
+ * 3D 左側站表就沒東西可顯示。這裡用「上車站 + 中途站 + 落車站」補回一條站序，
+ * 至少讓使用者知道現在走到哪一站；補不出來的就只有起訖兩站。
+ */
+export function fallbackStopList(segment) {
+  if (segment.routeStops?.length >= 2) return segment.routeStops;
+  if (!['bus', 'minibus', 'mtr', 'lrt'].includes(segment.mode)) return null;
+
+  const pts = [];
+  const push = (name, lat, lng, id) => {
+    const n = String(name ?? '').trim();
+    if (!n) return;
+    if (pts.length && pts[pts.length - 1].name === n) return;
+    const la = Number(lat);
+    const ln = Number(lng);
+    pts.push({ name: n, lat: Number.isFinite(la) ? la : NaN, lng: Number.isFinite(ln) ? ln : NaN, id: id ?? null });
+  };
+
+  push(segment.boardStop ?? segment.from?.name, segment.from?.lat, segment.from?.lng, segment.boardStopId ?? '__board');
+  for (const st of segment.viaStops ?? []) push(st.name, st.lat, st.lng, st.id ?? null);
+  push(segment.alightStop ?? segment.to?.name, segment.to?.lat, segment.to?.lng, segment.alightStopId ?? '__alight');
+
+  const usable = pts.filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng));
+  return usable.length >= 2 ? usable : null;
 }
 
 async function legCoords(segment) {
@@ -351,10 +407,36 @@ async function legCoords(segment) {
 
   const board = resolvePoint(segment.boardStop, { isLrt });
   const alight = resolvePoint(segment.alightStop, { isLrt });
-  const drive = await osrmRoute('driving', [a, board, alight, b]);
+
+  // 巴士／小巴：把路線的每一個中途站（依站序）都當成途經點，
+  // 這樣 214 之類的路線會真的逐站沿路走，而不是上車站→下車站一條直線。
+  const midStops = segment.viaStops?.length
+    ? segment.viaStops
+    : (segment.routeStops ?? []).slice(1, -1);
+  const via = (midStops ?? [])
+    .map((st) => {
+      const lat = Number(st?.lat);
+      const lng = Number(st?.lng);
+      return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng, name: st.name } : null;
+    })
+    .filter(Boolean);
+  const chain = [a, ...via, b].filter(Boolean);
+  const drive = await osrmRouteChain('driving', chain);
   if (drive) return drive;
 
-  // 巴士沒有公開 route shape，次選以站序中繼點拉直
+  // 連中途站圖都拿不到時，退化成「逐站連線 + 弧度」的視覺替代
+  if (via.length) {
+    const fallback = [];
+    for (const p of [a, ...via, b]) {
+      const seg = arcBetween(fallback[fallback.length - 1] ?? p, p, 0.02);
+      for (const c of seg) {
+        if (fallback.length && haversine(fallback[fallback.length - 1], c) < 1) continue;
+        fallback.push(c);
+      }
+    }
+    if (fallback.length >= 2) return fallback;
+  }
+
   return arcBetween(a, b, 0.1);
 }
 
@@ -375,7 +457,9 @@ export async function buildRouteGeometry(itinerary, meta = {}) {
     const coords = rawCoords[idx];
     if (!coords || coords.length < 2) return;
 
-    const smoothed = resample(chaikin(coords, 2), MAX_POINTS_PER_LEG);
+    // 巴士／小巴逐站串接後點數較多，放寬上限以免把站與站之間的轉角削平
+    const maxPts = seg.mode === 'bus' || seg.mode === 'minibus' ? 640 : MAX_POINTS_PER_LEG;
+    const smoothed = resample(chaikin(coords, 2), maxPts);
     const distance = pathDistance(smoothed);
     if (distance < 20) return;
 
@@ -390,6 +474,10 @@ export async function buildRouteGeometry(itinerary, meta = {}) {
       toName: seg.to?.name ?? '',
       route: seg.route ?? null,
       isTransit: !!seg.isTransit?.(),
+      routeStops: fallbackStopList(seg),
+      viaStops: seg.viaStops ?? null,
+      boardStopId: seg.boardStopId ?? null,
+      alightStopId: seg.alightStopId ?? null,
       coordinates: smoothed,
       distance,
       minutes,

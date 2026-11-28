@@ -1,5 +1,5 @@
 export class Location {
-  constructor({ name, lat = null, lng = null, stopId = null, address = null, source = null } = {}) {
+  constructor({ name, lat = null, lng = null, stopId = null, address = null, source = null, score = null, aliases = null } = {}) {
     if (!name) throw new Error('Location requires a name');
     this.name = name;
     this.lat = lat != null ? Number(lat) : null;
@@ -7,6 +7,10 @@ export class Location {
     this.stopId = stopId;
     this.address = address;
     this.source = source;
+    // 官方（如地政總署 ALS）比對分數，只用於排序，不寫入行程資料
+    this.score = score != null ? Number(score) : null;
+    // 其他語言／別名（例如「旺角 Mong Kok」、英文大廈名），只用於搜尋排序
+    this.aliases = Array.isArray(aliases) ? aliases.filter(Boolean) : null;
   }
 
   get hasCoords() {

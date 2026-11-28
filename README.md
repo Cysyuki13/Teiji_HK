@@ -247,6 +247,197 @@ was measured at 0.02 ms, so the loss was entirely GPU/draw cost. What changed:
 `CONFIG.hk3d` gained no new keys; tune `resolutionScale` in `_initViewer` if you want sharper
 (v1) or smoother (0.6) output on a specific device.
 
+**v61 — fix: 收起 actually folds into the circle**
+
+* `.r3d-ghost.is-expanded` declared `display:flex` after `.r3d-ghost[hidden]`, so once the
+  panel was expanded the `hidden` attribute no longer hid it; `display:none !important`
+  now wins, and the collapsed state (circle) is the only thing left on screen.
+* The circle is no longer tied to having live stop data (`_stopsHasData`), so tapping 收合
+  can never make the panel vanish with no way back — the `站 1/8` circle always appears.
+* The 全站 toggle now reads `全站` / `5站` (instead of `收合`) so it is no longer confused
+  with the fold control.
+* Full-line mode scrolls only its own list (`list.scrollTop`) instead of `scrollIntoView`,
+  which could scroll the whole 3D page and shift the panel off-screen.
+
+**v60 — ghost list moves, folds into a circle; route actions move to the left rail**
+
+* The 5-stop ghost list can now be dragged by its header (`⠿` grip). The position is stored
+  in `localStorage` (`teiji.r3d.ghostpos`) and clamped so the panel never covers the player
+  bar at the bottom.
+* A `–` button in the header folds the panel into a 46px circle showing `站 3/8`; tapping the
+  circle reopens the full list. The circle keeps the same anchor as the panel.
+* `重新計算最短時間與班次` and `刪除行程` moved out of the bottom of the page into the footer
+  of the left 交通方式 rail (`.combo-filter-footer`), so route-level actions live with the
+  route-level filter.
+
+**v59 — every bus leg gets its stop list, even when the planner had none**
+
+* Some legs arrived at the 3D layer with only a boarding and an alighting stop (short
+  transfer legs, feeders, cached itineraries), so the panel stayed at `1/2`. The preview
+  now hydrates the stop sequence itself before it builds geometry, so a 91M ride shows
+  `1/8` with `坑口站 TK941 $7.1 … 香港科技大學(南) SK950`.
+* Stop matching got three levels of tolerance: exact name → prefix/contains (so
+  `香港科技大學` finds `香港科技大學(南)`) → nearest stop within 3 km.
+* `KmbStopSeqService.ride()` now owns that matching and the section-fare trimming;
+  `RoutePlanningService._busSeqRide()` just delegates to it.
+* Hydration runs in parallel with the Cesium boot and is capped at 9 s per leg, so a slow
+  API never blocks the preview.
+
+**v58 — ghost list now carries the real KMB stop sequence**
+
+* The 5-row ghost list used to show only the boarding and alighting stop (`1/2`); the
+  intermediate stops were missing because `data.etabus.gov.hk` returns stop GUIDs only.
+  `KmbStopSeqService` now reads the official KMB website stop list
+  (`search.kmb.hk … action=getstops&route=&bound=&serviceType=`) and converts its HK1980
+  `X`/`Y` grid coordinates to WGS84 with `HkGrid`.
+* Each row shows **stop code** (e.g. `LT960`, `AN201`) and the **section fare** (`$9.1`,
+  `$8.2`) exactly as the official list does — fares appear only at the fare-boundary stops.
+* Only the ridden stretch is listed: boarding stop → alighting stop, so a 36-stop line
+  shows the ~12 stops you actually pass.
+* Rows are laid out on a grid (index / name / 上・落 / code / fare) so codes and fares line
+  up in columns instead of drifting with name length.
+* "Where am I now" is computed by projecting each stop onto the leg polyline and taking
+  the nearest cumulative distance, forced to increase — previously it used straight-line
+  gaps and could stall on long legs.
+* Results are cached for 6 h in `localStorage` under `kmbseq:v2:<route>|<bound>|<st>`.
+
+**v57 — ghost list robustness: legs without stop data**
+
+* Some bus legs come back from a candidate path with `viaStops` only, or with nothing at all
+  when the KMB network hiccups — the result was a dead-straight line over the hill **and** an
+  empty stop panel. `RouteGeometryService` now synthesises a stop list from
+  `上車站 → viaStops → 落車站` (synthetic ids `__board` / `__alight`), and the routing chain
+  falls back to those stops, so the line bends through the stops again.
+* The 3D panel accepts those synthetic boundaries: boarding = row 1, alighting = last row.
+* If a transit leg still has no stop data, the console now prints one line
+  `[3D] 此路段沒有站序資料…` so the cause is visible instead of silent.
+
+**v56 — 3D preview: 5-stop ghost list on the left (bus + MTR)**
+
+* The 3D preview now carries a small translucent stop window pinned to the left edge: **two
+  stops behind, the one you're at, two ahead** — never more, never fewer. Past stops fade, the
+  current one keeps an amber spine, and the header shows the mode badge (巴士 / 港鐵), the
+  route (`214`, `觀塘綫`) and your position (`5/12`). Empty slots at the ends of a line stay
+  as faint dashes so the panel never jumps height.
+* "Which stop am I at" now uses **progress along the leg** (`leg.__stopFrac`), not straight-line
+  distance, so the marker never flickers between two near-neighbours and always moves forward.
+* **MTR had no stop data before.** `_dijkstraMtr` now records the ordered station codes of every
+  line leg (`stopCodes`), and `_railLegsToSegments` passes them as `routeStops` with
+  `boardStopId` / `alightStopId`. 油塘→旺角 now yields 13 觀塘綫 stops; 調景嶺→紅磡 splits into
+  8 觀塘綫 + 4 屯馬綫.
+* The old footer list is replaced by this window; tap **全站** to expand to the full route list
+  (scrollable, click a stop to seek). The expand toggle no longer leaves HUD syncing every
+  frame — `_hudForce` is one-shot again.
+
+**v55 — search source repair: correct GeoInfo Map host + no proxy spam**
+
+* The console errors came from **a wrong hostname**: `geodata.gov.hk` does not resolve (neither
+  in my sandbox nor on the device). The Location Search API actually lives on
+  `https://www.map.gov.hk/gs/api/v1.0.0/locationSearch` (Lands Department GeoInfo Map, CORS
+  `*`, no key). Config fixed, and the reverse-geocode call was removed entirely —
+  `locationReverse` returns 404 there, so Photon reverse is the only reverse source now.
+* Map.gov.hk returns **HK1980 grid x / y**, not lat/lng. Added `js/services/HkGrid.js`:
+  inverse Transverse Mercator (International 1924) → ECEF → 7-parameter Helmert
+  (`Hong Kong 1980 to WGS 84 (1)`) → WGS84, validated against PROJ to <0.1 m.
+  `_searchHkGeoData` now reads `nameZH/nameEN/addressZH/districtZH` and converts the grid
+  point, so results land on the map (旺角 → 22.320104, 114.171488).
+* CORS proxy fallbacks are **off by default** (`corsProxyEnabled: false`): ALS, Photon,
+  map.gov.hk and Nominatim are all CORS-enabled, and `corsproxy.io` now returns 401 (needs a
+  key) while allorigins 400s on double-encoded URLs. No more red 400/401 lines per keystroke.
+* Failed sources enter a **5-minute cooldown** (`sourceFailureCooldownMs`), so a rate-limited
+  or unreachable endpoint is tried once, then skipped instead of on every query.
+
+**v54 — stop list in 3D preview + "what to take" label on route cards**
+
+* **Every stop of the route, in the 3D preview.** The planner now also exports the *complete*
+  stop sequence of the direction it picked (`routeStops` on each transit segment, built by
+  `_fullStopsOf(grp)`), alongside `boardStopId` / `alightStopId`. `RouteGeometryService` copies
+  it onto the leg, and the 3D HUD renders a 「路線站序」panel above the clock: all stops numbered,
+  the ridden span in accent, 上 / 落 markers on boarding and alighting stops, and the nearest stop
+  highlighted as the traveler moves (auto-scrolls to keep it in view). Tapping a stop seeks the
+  playhead to that stop. Panel collapses with 收起 / 展開 and is hidden for legs without a stop
+  list (e.g. MTR).
+* **搭乘 chips on itinerary cards.** Each card now carries a bold row under the horizontally
+  scrollable route line: 「搭乘 · 巴士 214 · 港鐵 觀塘綫 · 小巴 88A」 with mode-coloured borders
+  and icons, so the vehicle and route number are readable before expanding the card. The
+  route-summary chain keeps its horizontal scroll and is unchanged.
+
+**v53 — steady camera + bus paths that visit每 station**
+
+* **Camera no longer rotates with the route.** `_cameraHeading()` returns 0 (north-up) unless
+  `CONFIG.hk3d.cameraFollowHeading` is true, so the view keeps a stable compass orientation
+  while the traveler moves. A new HUD button (`鎖北` / `跟路`) toggles it live; the position
+  still follows the traveler, only the yaw is locked.
+* **Bus / minibus legs now go through every stop.** The planner attaches `viaStops` to each
+  transit segment (`_viaStopsBetween(grp, boardIdx, alightIdx)` — intermediate stops in service
+  order, read from the KMB/minibus stop map), and `RouteGeometryService` feeds them to OSRM as
+  waypoints (`osrmRouteChain`, 9-point windows in parallel so long routes don't hit the demo
+  server's waypoint limit). Route 214 with 29 intermediate stops now bends along 長沙灣道/龍翔道
+  through each stop instead of drawing one straight line from boarding to alighting stop.
+  Verified: every intermediate stop is within 29 m of the polyline.
+* Bus legs get a higher resample cap (640 points) so the smoothing doesn't shave off the
+  corners between adjacent stops.
+
+**v52 — location search: more accurate + whole-HK coverage**
+
+Search now queries five sources and merges them with a relevance score instead of
+concatenating them:
+
+| Source | What it is | Key / cost |
+|---|---|---|
+| Local DB | MTR stations, landmarks, `hkPlacesDb`, KMB/minibus stops | bundled, 0 ms |
+| **ALS** `www.als.gov.hk/lookup` | Lands Department **Address Lookup Service** — the official address + building register for the whole of HK, with lat/lng and a match score | free, no key, CORS open, XML |
+| GeoData Store `geodata.gov.hk/gs/api/v1.0.0/locationSearch` | Government facilities / venues | free, no key |
+| **Photon** `photon.komoot.io` | OSM POIs, malls, streets (bilingual names) | free, no key, CORS open |
+| Nominatim `nominatim.openstreetmap.org` | OSM fallback | free (usage policy), often rate-limited |
+
+Ranking: name similarity (exact > prefix > contains > per-character coverage, with a
+penalty proportional to extra characters) + source weight + ALS's own match score. Bilingual
+expansion pairs 中／英 names (`HK_PLACES_DB` + MTR + a 70-entry district table), so 「旺角」
+also finds "Mong Kok" and "Mong Kok Road" results. House-number queries ("德輔道中188號")
+switch to address-first scoring: street + number must match (金龍中心/GOLDEN CENTRE 188
+beats 德輔道中 308), and a 門牌 without the street is pushed down.
+
+Behaviour:
+
+* results appear progressively — local matches render instantly, each network source
+  appends as it arrives, hard cap 2.8 s so one dead endpooint can't stall the dropdown
+* local-only results are still ranked through the same scorer (no "station always first")
+* queries cached in memory for 5 minutes; the whole result set is filtered to HK bounds
+* ALS is asked for Traditional Chinese (`Accept-Language: zh-HK`) — without that header it
+  silently returns English-only records
+
+**v51 — version status + HK-only bounds + faster 3D loading**
+
+*Settings → 版本與快取* shows the running version (`CONFIG.appVersion`, kept in lock-step
+with `index.html?v=` and the service-worker `CACHE` name), the install date, whether the
+service worker is live, whether an update is waiting, and how many 3D tiles are cached
+locally. Three actions: *檢查更新* (`registration.update()`), *清除 3D 圖磚*, *重新載入*
+(post `SKIP_WAITING`, then reload). `CONFIG.cacheNames` is the single place the cache names
+live; `sw.js` keeps matching literals.
+
+3D performance / bounds:
+
+1. **HK-only view.** Camera centres are clamped to `HK_BOUNDS` (113.82–114.46 E,
+   22.13–22.57 N), overview range is capped at 3.2 km and `maximumZoomDistance` dropped
+   4000 → 3200 m, so the view can never drift to Shenzhen or open water where no tiles
+   exist (that only wasted requests and GPU).
+2. **Adaptive detail.** While the animation plays, `maximumScreenSpaceError` relaxes to
+   `42` (touch) / `26` (desktop) and returns to `30` / `18` about 1.2 s after pause —
+   motion hides the coarser LOD.
+3. **Tiles are cached.** `sw.js` keeps a second cache (`teiji-3d-tiles-v1`, ≈1,800 tiles,
+   oldest evicted in batches) for `data.map.gov.hk/api/3d-data/*`. The first visit streams
+   the tiles, later opens of the same stretch come (almost) straight from disk.
+4. **Shorter opening path.** The tileset starts streaming in parallel with the route
+   geometry instead of after it; the opening camera jump is a `setView` (no 1.2 s `flyTo`
+   whose completion event is unreliable at low fps); waits after the first frame and
+   warm-up dropped 12 s/1.5 s/0.9 s/1.2 s → 6 s/0.5 s/0.4 s/0.7 s; ground sampling runs
+   at a coarse LOD (SSE 44–64) because it only needs approximate heights; probe count
+   420 → 260; re-shoot clusters are merged (≥24 samples apart, max 5 camera stops, 500 ms
+   each) instead of up to 30 stops × 1.1 s. In the software-rendered test harness this
+   took the opening from ~20 s to ~14 s; on a device with a warm tile cache it should be
+   a fraction of that.
+
 **Avatar model**
 
 `assets/models/avatar-stick.glb` (38 KB) — a plain orange stick figure generated procedurally

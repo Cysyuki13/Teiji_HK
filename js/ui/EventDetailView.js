@@ -132,6 +132,7 @@ export class EventDetailView {
       const modeIcons = this._renderModeIconStrip(modesInvolved);
 
       const routeSummaryHtml = this._buildRouteSummaryChain(it, originName, destName);
+      const takeRowHtml = this._buildTakeBadges(it);
 
       return `
           <div class="card itinerary-card ${isChosen ? 'is-selected' : ''} ${isOpen ? 'is-expanded' : ''}" data-itinerary-id="${it.id}">
@@ -142,6 +143,7 @@ export class EventDetailView {
                 </div>
                 <span class="itinerary-chevron" aria-hidden="true">▼</span>
               </div>
+              ${takeRowHtml}
               <div class="itinerary-header-bottom">
                 <div class="it-summary-row">
                   <div class="it-duration">${durationBig}</div>
@@ -312,6 +314,10 @@ export class EventDetailView {
           <div class="combo-filter-list">
             ${filterItems}
           </div>
+          <div class="combo-filter-footer">
+            <button type="button" class="btn btn-ghost btn-sm btn-block" id="btn-refresh">重新計算最短時間與班次</button>
+            <button type="button" class="btn btn-danger btn-sm btn-block" id="btn-delete">刪除行程</button>
+          </div>
         </div>
       </aside>
 
@@ -331,8 +337,6 @@ export class EventDetailView {
       <div class="detail-section-label">路線方案（左側可篩選組合；已選方案預設展開）</div>
       <div id="path-list-root">${itCards || '<div class="card-sub" style="padding:12px">沒有符合篩選的方案，請在左側開啟組合。</div>'}</div>
 
-      <button type="button" class="btn btn-ghost btn-block" id="btn-refresh">重新計算最短時間與班次</button>
-      <button type="button" class="btn btn-danger btn-block" id="btn-delete">刪除行程</button>
       </div><!-- .detail-main -->
       </div><!-- .detail-layout -->
 
@@ -785,6 +789,35 @@ export class EventDetailView {
    * [origin] ➔ 🚇 mode ➔ [transfer] ➔ 🚌 mode ➔ [dest]
    * Walk between stations → small walk icon only (no label).
    */
+  /**
+   * 「要搭咩」標籤列：一眼看到這個方案要搭哪條線／幾號車，
+   * 例如「巴士 214」「港鐵 觀塘綫」「小巴 88A」。
+   */
+  _buildTakeBadges(it) {
+    const segs = (it?.segments ?? []).filter((s) => s && s.mode && s.mode !== 'walk');
+    if (!segs.length) return '';
+
+    const chips = segs
+      .map((s) => {
+        const meta = ModeMeta[s.mode] || { label: s.mode };
+        const route = String(s.route ?? '')
+          .replace(/\s*號巴士$/, '')
+          .replace(/^巴士\s*/, '')
+          .trim();
+        const label = route ? `${meta.label} ${route}` : meta.label;
+        return `<span class="take-chip take-${this._esc(s.mode)}" title="${this._esc(label)}">
+          <span class="take-icon">${modeIconHtml(s.mode, { size: 15 })}</span>
+          <span class="take-text">${this._esc(label)}</span>
+        </span>`;
+      })
+      .join('');
+
+    return `<div class="itinerary-take-row">
+      <span class="take-lead">搭乘</span>
+      <div class="take-chips">${chips}</div>
+    </div>`;
+  }
+
   _buildRouteSummaryChain(it, originName, destName) {
     const segs = it?.segments || [];
     const parts = [];

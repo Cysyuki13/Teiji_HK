@@ -15,6 +15,10 @@ export class RouteSegment {
     stationCode = null,
     serviceType = '1',
     isRealEta = false,
+    viaStops = null,
+    routeStops = null,
+    boardStopId = null,
+    alightStopId = null,
   }) {
     this.mode = mode;
     this.from = from;
@@ -33,6 +37,13 @@ export class RouteSegment {
     this.stationCode = stationCode;
     this.serviceType = serviceType;
     this.isRealEta = isRealEta;
+    // 中途站（巴士／小巴專用）：上車站與下車站之間依站序停靠的每一站，
+    // 供 3D 路線幾何逐站串接，避免只用「起點→終點」一條大斜線。
+    this.viaStops = Array.isArray(viaStops) ? viaStops : [];
+    // 整條路線的完整站序（含未乘搭的站），供 3D 預覽列出「這條路線經過的所有站」
+    this.routeStops = Array.isArray(routeStops) ? routeStops : [];
+    this.boardStopId = boardStopId;
+    this.alightStopId = alightStopId;
     this.departAt = null;
     this.arriveAt = null;
   }
@@ -74,7 +85,8 @@ export class RouteSegment {
       exit: this.exit, stopName: this.stopName,
       stopId: this.stopId, lineCode: this.lineCode,
       stationCode: this.stationCode, serviceType: this.serviceType,
-      isRealEta: this.isRealEta,
+      isRealEta: this.isRealEta, viaStops: this.viaStops,
+      routeStops: this.routeStops, boardStopId: this.boardStopId, alightStopId: this.alightStopId,
     });
     s.departAt = this.departAt ? new Date(this.departAt) : null;
     s.arriveAt = this.arriveAt ? new Date(this.arriveAt) : null;

@@ -1,3 +1,4 @@
+import { CONFIG } from '../config.js';
 import { SettingsService, WALK_SPEED_LEVELS, COLOR_THEMES, MAX_PATHS_OPTIONS } from '../services/SettingsService.js';
 import { modeIconHtml } from '../models/TransportMode.js';
 
@@ -212,6 +213,43 @@ export class SettingsView {
           </label>
         </section>
 
+        <!-- Version & cache -->
+        <section class="settings-card settings-version-card">
+          <div class="settings-card-head">
+            <span class="settings-card-title">版本與快取</span>
+            <span class="settings-card-badge" data-version-badge>${CONFIG.appVersion}</span>
+          </div>
+          <div class="settings-version-rows">
+            <div class="settings-version-row">
+              <span class="settings-version-key">應用版本</span>
+              <span class="settings-version-val" data-version-value>${CONFIG.appVersion} · ${CONFIG.appVersionDate}</span>
+            </div>
+            <div class="settings-version-row">
+              <span class="settings-version-key">離線快取 (SW)</span>
+              <span class="settings-version-val" data-sw-state>檢查中…</span>
+            </div>
+            <div class="settings-version-row">
+              <span class="settings-version-key">3D 圖磚快取</span>
+              <span class="settings-version-val" data-tile-cache>檢查中…</span>
+            </div>
+            <div class="settings-version-row">
+              <span class="settings-version-key">3D 圖磚來源</span>
+              <span class="settings-version-val">地政總署 f2 · Cesium 1.128</span>
+            </div>
+          </div>
+          <p class="settings-help">
+            版本號與 <code>index.html</code> 的 <code>?v=</code>、<code>sw.js</code> 的 CACHE 同名，
+            可據此核對「手機拿到的是不是新版」。第一次開 3D 預覽會下載圖磚，之後由本機快取供應，
+            所以同一路段第二次開啟會快很多。
+          </p>
+          <div class="settings-version-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-check-update>檢查更新</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-clear-tiles>清除 3D 圖磚</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-reload-app>重新載入</button>
+          </div>
+          <div class="settings-metric-line" data-version-note></div>
+        </section>
+
         <div class="settings-actions">
           <button type="button" class="btn btn-primary btn-block" data-settings-save>儲存設定</button>
           <p class="settings-foot-note">儲存後會套用至新的路徑計算；既有行程可於詳情頁重新整理以套用新設定。</p>
@@ -302,6 +340,128 @@ export class SettingsView {
         this._syncLiveLabels();
       });
     });
+
+    this._initVersionPanel(root);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Version & cache panel                                               */
+  /* ------------------------------------------------------------------ */
+
+  async _initVersionPanel(root) {
+    this._vRoot = root;
+    root.querySelector('[data-check-update]')?.addEventListener('click', () => this._checkUpdate());
+    root.querySelector('[data-clear-tiles]')?.addEventListener('click', () => this._clearTileCache());
+    root.querySelector('[data-reload-app]')?.addEventListener('click', () => this._reloadApp());
+    await this._refreshVersionPanel();
+  }
+
+  _vSet(sel, text) {
+    const el = this._vRoot?.querySelector(sel);
+    if (el) el.textContent = text;
+  }
+
+  _vNote(text, level = '') {
+    const el = this._vRoot?.querySelector('[data-version-note]');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = `settings-metric-line${level ? ` settings-version-note-${level}` : ''}`;
+  }
+
+  async _refreshVersionPanel() {
+    const tilesCache = CONFIG.cacheNames?.tiles ?? 'teiji-3d-tiles-v1';
+
+    // Service worker 狀態
+    let swState = '未啟用（僅線上使用）';
+    if ('serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          if (reg.waiting) swState = '已啟用 · 有新版本待套用';
+          else if (reg.installing) swState = '已啟用 · 背景更新中';
+          else if (reg.active) swState = '已啟用 · 離線可用';
+          else swState = '註冊中…';
+        } else if (navigator.serviceWorker.controller) {
+          swState = '已啟用 · 離線可用';
+        }
+      } catch {
+        swState = '無法查詢';
+      }
+    }
+    this._vSet('[data-sw-state]', swState);
+
+    // 3D 圖磚快取大小
+    let tileText = '0 個圖磚';
+    try {
+      const names = (await caches.keys()).filter((k) => k === tilesCache);
+      if (names.length) {
+        const c = await caches.open(tilesCache);
+        const keys = await c.keys();
+        tileText = `${keys.length} 個圖磚`;
+      }
+    } catch {
+      tileText = '不可用（非 HTTPS 或瀏覽器限制）';
+    }
+    if (navigator.storage?.estimate) {
+      try {
+        const est = await navigator.storage.estimate();
+        if (est?.usage) tileText += ` · 全站約 ${(est.usage / 1048576).toFixed(1)} MB`;
+      } catch {
+        /* ignore */
+      }
+    }
+    this._vSet('[data-tile-cache]', tileText);
+  }
+
+  async _checkUpdate() {
+    this._vNote('檢查中…');
+    if (!('serviceWorker' in navigator)) {
+      this._vNote('此瀏覽器不支援離線快取，每次都會從網路載入。', 'warn');
+      return;
+    }
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) {
+        this._vNote('尚未註冊 service worker（首次載入或非 HTTPS）。', 'warn');
+        return;
+      }
+      await reg.update();
+      await new Promise((r) => setTimeout(r, 600));
+      await this._refreshVersionPanel();
+      if (reg.waiting) {
+        this._vNote('已找到新版本，按「重新載入」即可套用。', 'ok');
+      } else {
+        this._vNote('已是最新版本。', 'ok');
+      }
+    } catch (e) {
+      this._vNote(`檢查更新失敗：${e?.message ?? e}`, 'warn');
+    }
+  }
+
+  async _clearTileCache() {
+    if (!confirm('清除已下載的 3D 圖磚？清除後下次開啟 3D 預覽需要重新下載。')) return;
+    const tilesCache = CONFIG.cacheNames?.tiles ?? 'teiji-3d-tiles-v1';
+    try {
+      await caches.delete(tilesCache);
+      navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_TILE_CACHE' });
+      await this._refreshVersionPanel();
+      this._vNote('3D 圖磚快取已清除。', 'ok');
+    } catch (e) {
+      this._vNote(`清除失敗：${e?.message ?? e}`, 'warn');
+    }
+  }
+
+  async _reloadApp() {
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      reg?.waiting?.postMessage({ type: 'SKIP_WAITING' });
+       navigator.serviceWorker?.controller?.postMessage({ type: 'SKIP_WAITING' });
+      // 給 SW 一點時間切換，再硬性重載（同時繞過 HTTP 快取）
+      await new Promise((r) => setTimeout(r, 250));
+    } catch {
+      /* ignore */
+    }
+    location.reload();
   }
 
   _syncLiveLabels() {

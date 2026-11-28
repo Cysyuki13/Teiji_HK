@@ -181,6 +181,319 @@
   display: none;
 }
 
+/* ---------------- 左側幽靈站表（3D 預覽） ---------------- */
+
+/* 永遠 5 行的小窗：前兩站、本站、後兩站。半透明浮在左側，
+   刻意做得像「疊在地圖上的註記」，不要像一個正式的儀表板。 */
+.r3d-ghost {
+  position: absolute;
+  touch-action: none;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 192px;
+  max-width: 52vw;
+  z-index: 3;
+  border: 1px solid rgba(216, 162, 74, 0.26);
+  border-radius: 2px;
+  background: rgba(8, 10, 13, 0.44);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+.r3d-ghost[hidden] {
+  /* 展開模式會把 display 設成 flex，這裡必須贏過它，否則「收起」不會真的收 */
+  display: none !important;
+}
+
+/* 拖動過之後改由 inline left/top 定位，不要再被 translateY(-50%) 拉回去 */
+.r3d-ghost.is-dragged {
+  transform: none;
+}
+
+.r3d-ghost.is-dragging {
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+  transition: none;
+}
+
+.r3d-ghost-grip {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 13px;
+  margin-right: -1px;
+  background-image: radial-gradient(circle, rgba(216, 162, 74, 0.6) 1px, transparent 1.3px);
+  background-size: 4px 4px;
+  opacity: 0.7;
+  cursor: grab;
+}
+
+.r3d-ghost-head {
+  cursor: grab;
+}
+
+.r3d-ghost.is-dragging .r3d-ghost-head {
+  cursor: grabbing;
+}
+
+.r3d-ghost-min {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid rgba(216, 162, 74, 0.32);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.r3d-ghost-min:hover {
+  border-color: rgba(216, 162, 74, 0.7);
+  color: var(--accent);
+}
+
+/* 收起後的小圓：點一下把站表打開 */
+.r3d-ghost-fab {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 46px;
+  height: 46px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 0;
+  z-index: 3;
+  border: 1px solid rgba(216, 162, 74, 0.42);
+  border-radius: 50%;
+  background: rgba(8, 10, 13, 0.58);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+  color: var(--accent);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.r3d-ghost-fab[hidden] {
+  display: none;
+}
+
+.r3d-ghost-fab:hover,
+.r3d-ghost-fab:active {
+  border-color: rgba(216, 162, 74, 0.9);
+  background: rgba(18, 20, 24, 0.8);
+}
+
+.r3d-ghost-fab-label {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--text-dim);
+}
+
+.r3d-ghost-fab-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.r3d-ghost.is-expanded {
+  display: flex;
+  flex-direction: column;
+  width: 206px;
+  max-height: 56vh;
+}
+
+.r3d-ghost-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(216, 162, 74, 0.16);
+}
+
+.r3d-ghost-mode {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  font-family: var(--mono);
+  font-size: 9px;
+  line-height: 1.1;
+  letter-spacing: 0.06em;
+  color: #111316;
+  background: var(--accent);
+}
+
+.r3d-ghost-route {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.r3d-ghost-count {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--text-faint);
+}
+
+.r3d-ghost-toggle {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid rgba(216, 162, 74, 0.32);
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 9px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.r3d-ghost-toggle:hover {
+  border-color: rgba(216, 162, 74, 0.65);
+  color: var(--accent);
+}
+
+.r3d-ghost-list {
+  list-style: none;
+  margin: 0;
+  padding: 5px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+
+.r3d-ghost-row {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) 14px 28px 23px;
+  align-items: center;
+  column-gap: 5px;
+  padding: 4px 8px;
+  border-left: 2px solid transparent;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-faint);
+  cursor: pointer;
+  animation: r3dGhostIn 0.26s ease both;
+}
+
+.r3d-ghost-idx {
+  font-family: var(--mono);
+  font-size: 9px;
+  text-align: right;
+  opacity: 0.45;
+}
+
+.r3d-ghost-name {
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.r3d-ghost-code {
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.02em;
+  text-align: right;
+  color: var(--text-faint);
+  opacity: 0.75;
+  white-space: nowrap;
+}
+
+.r3d-ghost-fare {
+  font-family: var(--mono);
+  font-size: 9px;
+  text-align: right;
+  color: var(--accent);
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+.r3d-ghost-tag em {
+  display: inline-block;
+  font-style: normal;
+  padding: 0 3px;
+  border: 1px solid rgba(216, 162, 74, 0.55);
+  font-size: 9px;
+  line-height: 1.3;
+  color: var(--accent);
+}
+
+/* 已過去的站淡出，還未到的站略暗——「幽靈」的重點就在這層次 */
+.r3d-ghost-row.is-past {
+  opacity: 0.5;
+}
+
+.r3d-ghost-row.is-next {
+  opacity: 0.8;
+}
+
+.r3d-ghost-row.is-ride {
+  color: var(--text-dim);
+}
+
+.r3d-ghost-row.is-now {
+  color: var(--text);
+  font-weight: 600;
+  border-left-color: var(--accent);
+  background: linear-gradient(90deg, rgba(216, 162, 74, 0.18), rgba(216, 162, 74, 0));
+}
+
+.r3d-ghost-row.is-now .r3d-ghost-idx {
+  opacity: 1;
+  color: var(--accent);
+}
+
+.r3d-ghost-row.is-board,
+.r3d-ghost-row.is-alight {
+  color: var(--accent);
+}
+
+.r3d-ghost-row.is-void {
+  opacity: 0.16;
+  cursor: default;
+}
+
+.r3d-ghost-row.is-void .r3d-ghost-name {
+  letter-spacing: 0.28em;
+}
+
+@keyframes r3dGhostIn {
+  from {
+    transform: translateX(-5px);
+    opacity: 0.2;
+  }
+  to {
+    transform: none;
+  }
+}
+
+@media (max-width: 430px) {
+  .r3d-ghost { width: 182px; left: 8px; }
+  .r3d-ghost-row { padding: 4px 6px; font-size: 10.5px; }
+}
+
+@media (max-height: 620px) {
+  .r3d-ghost { top: 46%; }
+}
+
 .r3d-now {
   display: flex;
   align-items: baseline;
