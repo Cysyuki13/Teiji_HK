@@ -1,12 +1,13 @@
 # 天時-香港 · Teiji HK
 
-**Hong Kong transit timer \& multi-modal route planner**  
+**Hong Kong transit timer & multi-modal route planner**  
 港鐵 · 九巴 · 專線小巴 · 輕鐵 · 步行 — 最遲出發時間、實時／推算班次、PWA 可安裝
 
-[!\[PWA](https://img.shields.io/badge/PWA-installable-blue)](#install-as-app)
-[!\[License](https://img.shields.io/badge/license-MIT-green)](#license)
+[![PWA](https://img.shields.io/badge/PWA-installable-blue)](#install-as-app)
+[![License](https://img.shields.io/badge/license-MIT-green)](#license)
+[![Version](https://img.shields.io/badge/version-v66-orange)](#更新日誌--changelog)
 
-\---
+---
 
 ## 簡介 / About
 
@@ -20,7 +21,7 @@ You set an origin, destination, and arrival deadline. The app plans multi-modal 
 
 Designed for daily commuting and one-off appointments across the MTR network, Kowloon Motor Bus (KMB), minibuses, and NWNT Light Rail.
 
-\---
+---
 
 ## Features
 
@@ -38,7 +39,7 @@ Designed for daily commuting and one-off appointments across the MTR network, Ko
 |**PWA**|Add to Home Screen on iOS/Android; works offline for cached shell|
 |**Local-first**|Events and preferences stored in the browser (`localStorage`)|
 
-\---
+---
 
 ## Screenshots
 
@@ -50,7 +51,7 @@ docs/screenshot-detail.png
 docs/screenshot-settings.png
 ```
 
-\---
+---
 
 ## Quick start
 
@@ -76,8 +77,8 @@ node server.js
 The dev server:
 
 1. Serves the static app (`index.html`, `js/`, `css/`, `icons/`, …)
-2. Proxies `/api/kmb/\\\*` → [KMB open data](https://data.etabus.gov.hk/) (avoids browser CORS)
-3. Proxies `/api/lrt/\\\*` → MTR Light Rail realtime API
+2. Proxies `/api/kmb/*` → [KMB open data](https://data.etabus.gov.hk/) (avoids browser CORS)
+3. Proxies `/api/lrt/*` → MTR Light Rail realtime API
 
 No build step and no npm install are required for the basic app.
 
@@ -89,7 +90,7 @@ No build step and no npm install are required for the basic app.
 
 Icons include maskable assets for Android adaptive icons.
 
-\---
+---
 
 ## How to use
 
@@ -101,7 +102,7 @@ Icons include maskable assets for Android adaptive icons.
 
 Tip: when both ends are MTR stations (name match or selected from MTR autocomplete), you should see **one** pure MTR itinerary such as `油塘（觀塘綫）→ 旺角`.
 
-\---
+---
 
 ## Tech stack
 
@@ -116,13 +117,13 @@ Tip: when both ends are MTR stations (name match or selected from MTR autocomple
 * **Data sources (public):**
 
   * [MTR Next Train / schedule API](https://data.gov.hk/) (`rt.data.gov.hk`)
-  * [KMB ETA \& static data](https://data.etabus.gov.hk/)
+  * [KMB ETA & static data](https://data.etabus.gov.hk/)
   * MTR Light Rail schedule API
   * [Hong Kong GeoData Store](https://geodata.gov.hk/) for place search
   * OpenStreetMap Nominatim (fallback geocoding)
 * **PWA:** `manifest.json` + service worker (`sw.js`)
 
-\---
+---
 
 ## Project structure
 
@@ -135,21 +136,21 @@ Tip: when both ends are MTR stations (name match or selected from MTR autocomple
 │   ├── main.css
 │   └── components.css
 ├── icons/
-│   ├── icon-\\\*.png          # App icons (any + maskable)
+│   ├── icon-*.png          # App icons (any + maskable)
 │   └── modes/              # Transport mode icons (MTR, KMB, walk, taxi, …)
 ├── data/
 │   ├── kmb/                # Optional local KMB snapshots
 │   └── lrt/                # LRT graph / routes
 └── js/
     ├── app.js
-    ├── config.js           # API endpoints \\\& defaults
+    ├── config.js           # API endpoints \\& defaults
     ├── controllers/
     ├── models/             # Location, Itinerary, RouteSegment, TransportMode
     ├── services/           # Planning, ETA, places, settings, notifications
     └── ui/                 # Views (list, detail, settings, map, autocomplete)
 ```
 
-\---
+---
 
 ## 3D 沿路預覽 / 3D route preview
 
@@ -218,36 +219,40 @@ Cesium's default "spin around the 3D map centre" behaviour.
 * The ribbon hugs the road: 2.2 m above the surface in aerial/overview and **1.6 m** in the
   avatar POVs (just enough to avoid z-fighting with the mesh).
 
-**Fixed in v49 — "Rendering has stopped / Invalid array length"**
+**Avatar model**
 
-The camera ray in `_warmUpCamera` was built with the ribbon offset *before* that offset exists
-(`_offset` is only set after sampling), so the destination height was `NaN`. A NaN camera makes
-Cesium's frustum split count `Math.ceil(log(far/near)/log(ratio))` non-finite, and assigning
-that to `frustumCommandsList.length` throws `RangeError` — killing the whole render. `_offset`
-is now initialised to 2.2 m in the constructor, the warm-up camera falls back to a finite
-altitude, and `_tick` / `_frameOverview` refuse to push a non-finite anchor into Cesium.
+`assets/models/avatar-stick.glb` (38 KB) — a plain orange stick figure generated procedurally
+for this project: capsule torso/limbs, sphere head, one unlit-ish PBR material (base
+#FB9230 + emissive lift so it reads as a flat colour whatever the scene light). Built in
+metres (1.75 m tall) with a node-hierarchy walk cycle — arms ±24°, legs ±20° about X plus
+a 3 cm pelvis bob, 1 s loop, played automatically by Cesium's `runAnimations`. Set
+`CONFIG.hk3d.avatarUrl` to an absolute URL to swap in your own model, and
+`avatarNativeHeight` to match its modelling height.
 
-**Fixed in v50 — frame rate regression**
+**API key & fair use**
 
-The 3D preview dropped to <10 fps after v48/v49 on both desktop and mobile. The per-frame JS
-was measured at 0.02 ms, so the loss was entirely GPU/draw cost. What changed:
+The demo key `3967f8f365694e0798af3e7678509421` is public and rate-limited. Apply to
+`3dmap@landsd.gov.hk` for your own free production key, then set `CONFIG.hk3d.apiKey`
+(or pass `?key=...` in `tilesetUrl`). Documented fair-use caps: 100 concurrent users and
+~5 GB/s aggregated bandwidth, so keep `maximumScreenSpaceError` ≈ 30 on mobile.
 
-1. `globe.show` had been switched back on in v48 (a stab at the render abort); it is off again —
-   no full-screen terrain pass per frame.
-2. **Render resolution is now capped to a pixel budget** instead of `CSS px × devicePixelRatio`:
-   `resolutionScale = 0.7` on touch devices and `0.8` when `devicePixelRatio ≥ 2` on desktop.
-   A 3× phone was previously asking the GPU to fill 9× the pixels; this is the single largest win.
-3. `antialias` (MSAA ×4) is disabled on touch devices; Cesium's FXAA stays off and the
-   slightly upscaled framebuffer hides the edge stair-steps.
-4. The HUD no longer touches the DOM every frame — `_syncHud` is throttled to 8 Hz (120 ms),
-   with forced updates on seek / mode change.
-5. `cacheBytes` / `maximumCacheOverflowBytes` / `foveatedScreenSpaceError` restored to the v47
-   values, and `maximumScreenSpaceError` is back to 30 (mobile) / 18 (desktop).
+**Known limits**
 
-`CONFIG.hk3d` gained no new keys; tune `resolutionScale` in `_initViewer` if you want sharper
-(v1) or smoother (0.6) output on a specific device.
+* Photogrammetry, not a model: very low camera angles end up inside walls; that's why the
+  aerial POV sits high and the avatar modes ride above the sampled surface.
+* Tiles and Cesium are online-only — the PWA cache deliberately excludes them.
+* If WebGL is unavailable or the tileset fails, the overlay falls back to the 2D map.
 
-**v66 — static-hosting release hardening (no server required)**
+---
+
+## 更新日誌 / Changelog
+
+每個版本都可以展開／收起（GitHub 上點一下 summary 即可），最新版本在最上面，v66 預設展開。
+
+Each version is collapsible — tap a row to expand its notes. Newest first; v66 is expanded by default.
+
+<details open>
+<summary><strong>v66 — static-hosting release hardening (no server required)</strong></summary>
 
 * **Live ETAs poll every 30 s on the detail screen.** A lightweight `EventService.refreshEtas()`
   re-fetches only the real-time arrivals (MTR / KMB / LRT) and recalculates timetable, without
@@ -272,7 +277,10 @@ was measured at 0.02 ms, so the loss was entirely GPU/draw cost. What changed:
   serialised with the itinerary — previously they were dropped on reload and the 3D preview
   fell back to a straight line between boarding and alighting stops.
 
-**v65 — stop cutting corners, sample heights from up close**
+</details>
+
+<details>
+<summary><strong>v65 — stop cutting corners, sample heights from up close</strong></summary>
 
 * **交通段不再做 Chaikin 平滑。** OSRM 回來的折線本身已經每 5–15 m 有一點，再平滑
   一次會把清水灣道髮夾彎、迴旋處內圈削成捷徑——畫面上就是「路線切過樹林／橫越迴旋處」。
@@ -285,7 +293,10 @@ was measured at 0.02 ms, so the loss was entirely GPU/draw cost. What changed:
 * **補抬上限 2.5 m。** 舊的「低於地面就抬回」沒有上限，粗層網格一報高就會把整段線抬上
   樹頂；現在最多只抬 2.5 m。
 
-**v64 — path sits on the street, walking prefers footways**
+</details>
+
+<details>
+<summary><strong>v64 — path sits on the street, walking prefers footways</strong></summary>
 
 * **Height sampling no longer samples rooftops.** A single vertical ray at a road point
   hits whatever is above it — the 3D tiles are extruded buildings, so a footpath beside a
@@ -304,7 +315,10 @@ was measured at 0.02 ms, so the loss was entirely GPU/draw cost. What changed:
 * Clearing lift reduced from 0.5 m to 0.3 m so the validation pass stops pushing the line
   back up.
 
-**v63 — real road-following geometry, no loops, no fake walking**
+</details>
+
+<details>
+<summary><strong>v63 — real road-following geometry, no loops, no fake walking</strong></summary>
 
 All of this is generic: it only reads coordinates and the routing engine's own distance,
 so it applies to every bus / minibus / walk leg of every trip. No route numbers, no stop
@@ -332,7 +346,10 @@ names, no baked polylines.
   牛池灣 opposite-carriageway hop 2.2 km → 0.5 km, and the 4.3 km 油塘 → 科大 walk 10.0 km
   → 7.2 km with true endpoints.
 
-**v62 — pick your transport modes, and watch the planner actually progress**
+</details>
+
+<details>
+<summary><strong>v62 — pick your transport modes, and watch the planner actually progress</strong></summary>
 
 * New 這次搜尋使用的交通方式 block at the bottom of the 新增行程 form: six toggles
   (港鐵 / 巴士 / 專線小巴 / 輕鐵 / 步行 / 的士). The switch state is prefilled from
@@ -351,7 +368,10 @@ names, no baked polylines.
   `{ setProgress(pct, label), hide }` handle; the bar uses a 0.25 s width transition and
   `tabular-nums`, so the numbers never jitter the layout.
 
-**v61 — fix: 收起 actually folds into the circle**
+</details>
+
+<details>
+<summary><strong>v61 — fix: 收起 actually folds into the circle</strong></summary>
 
 * `.r3d-ghost.is-expanded` declared `display:flex` after `.r3d-ghost[hidden]`, so once the
   panel was expanded the `hidden` attribute no longer hid it; `display:none !important`
@@ -363,7 +383,10 @@ names, no baked polylines.
 * Full-line mode scrolls only its own list (`list.scrollTop`) instead of `scrollIntoView`,
   which could scroll the whole 3D page and shift the panel off-screen.
 
-**v60 — ghost list moves, folds into a circle; route actions move to the left rail**
+</details>
+
+<details>
+<summary><strong>v60 — ghost list moves, folds into a circle; route actions move to the left rail</strong></summary>
 
 * The 5-stop ghost list can now be dragged by its header (`⠿` grip). The position is stored
   in `localStorage` (`teiji.r3d.ghostpos`) and clamped so the panel never covers the player
@@ -374,7 +397,10 @@ names, no baked polylines.
   of the left 交通方式 rail (`.combo-filter-footer`), so route-level actions live with the
   route-level filter.
 
-**v59 — every bus leg gets its stop list, even when the planner had none**
+</details>
+
+<details>
+<summary><strong>v59 — every bus leg gets its stop list, even when the planner had none</strong></summary>
 
 * Some legs arrived at the 3D layer with only a boarding and an alighting stop (short
   transfer legs, feeders, cached itineraries), so the panel stayed at `1/2`. The preview
@@ -387,7 +413,10 @@ names, no baked polylines.
 * Hydration runs in parallel with the Cesium boot and is capped at 9 s per leg, so a slow
   API never blocks the preview.
 
-**v58 — ghost list now carries the real KMB stop sequence**
+</details>
+
+<details>
+<summary><strong>v58 — ghost list now carries the real KMB stop sequence</strong></summary>
 
 * The 5-row ghost list used to show only the boarding and alighting stop (`1/2`); the
   intermediate stops were missing because `data.etabus.gov.hk` returns stop GUIDs only.
@@ -405,7 +434,10 @@ names, no baked polylines.
   gaps and could stall on long legs.
 * Results are cached for 6 h in `localStorage` under `kmbseq:v2:<route>|<bound>|<st>`.
 
-**v57 — ghost list robustness: legs without stop data**
+</details>
+
+<details>
+<summary><strong>v57 — ghost list robustness: legs without stop data</strong></summary>
 
 * Some bus legs come back from a candidate path with `viaStops` only, or with nothing at all
   when the KMB network hiccups — the result was a dead-straight line over the hill **and** an
@@ -416,7 +448,10 @@ names, no baked polylines.
 * If a transit leg still has no stop data, the console now prints one line
   `[3D] 此路段沒有站序資料…` so the cause is visible instead of silent.
 
-**v56 — 3D preview: 5-stop ghost list on the left (bus + MTR)**
+</details>
+
+<details>
+<summary><strong>v56 — 3D preview: 5-stop ghost list on the left (bus + MTR)</strong></summary>
 
 * The 3D preview now carries a small translucent stop window pinned to the left edge: **two
   stops behind, the one you're at, two ahead** — never more, never fewer. Past stops fade, the
@@ -433,7 +468,10 @@ names, no baked polylines.
   (scrollable, click a stop to seek). The expand toggle no longer leaves HUD syncing every
   frame — `_hudForce` is one-shot again.
 
-**v55 — search source repair: correct GeoInfo Map host + no proxy spam**
+</details>
+
+<details>
+<summary><strong>v55 — search source repair: correct GeoInfo Map host + no proxy spam</strong></summary>
 
 * The console errors came from **a wrong hostname**: `geodata.gov.hk` does not resolve (neither
   in my sandbox nor on the device). The Location Search API actually lives on
@@ -451,7 +489,10 @@ names, no baked polylines.
 * Failed sources enter a **5-minute cooldown** (`sourceFailureCooldownMs`), so a rate-limited
   or unreachable endpoint is tried once, then skipped instead of on every query.
 
-**v54 — stop list in 3D preview + "what to take" label on route cards**
+</details>
+
+<details>
+<summary><strong>v54 — stop list in 3D preview + "what to take" label on route cards</strong></summary>
 
 * **Every stop of the route, in the 3D preview.** The planner now also exports the *complete*
   stop sequence of the direction it picked (`routeStops` on each transit segment, built by
@@ -466,7 +507,10 @@ names, no baked polylines.
   and icons, so the vehicle and route number are readable before expanding the card. The
   route-summary chain keeps its horizontal scroll and is unchanged.
 
-**v53 — steady camera + bus paths that visit每 station**
+</details>
+
+<details>
+<summary><strong>v53 — steady camera + bus paths that visit every station</strong></summary>
 
 * **Camera no longer rotates with the route.** `_cameraHeading()` returns 0 (north-up) unless
   `CONFIG.hk3d.cameraFollowHeading` is true, so the view keeps a stable compass orientation
@@ -482,7 +526,10 @@ names, no baked polylines.
 * Bus legs get a higher resample cap (640 points) so the smoothing doesn't shave off the
   corners between adjacent stops.
 
-**v52 — location search: more accurate + whole-HK coverage**
+</details>
+
+<details>
+<summary><strong>v52 — location search: more accurate + whole-HK coverage</strong></summary>
 
 Search now queries five sources and merges them with a relevance score instead of
 concatenating them:
@@ -511,7 +558,10 @@ Behaviour:
 * ALS is asked for Traditional Chinese (`Accept-Language: zh-HK`) — without that header it
   silently returns English-only records
 
-**v51 — version status + HK-only bounds + faster 3D loading**
+</details>
+
+<details>
+<summary><strong>v51 — version status + HK-only bounds + faster 3D loading</strong></summary>
 
 *Settings → 版本與快取* shows the running version (`CONFIG.appVersion`, kept in lock-step
 with `index.html?v=` and the service-worker `CACHE` name), the install date, whether the
@@ -542,29 +592,42 @@ live; `sw.js` keeps matching literals.
    took the opening from ~20 s to ~14 s; on a device with a warm tile cache it should be
    a fraction of that.
 
-**Avatar model**
+</details>
 
-`assets/models/avatar-stick.glb` (38 KB) — a plain orange stick figure generated procedurally
-for this project: capsule torso/limbs, sphere head, one unlit-ish PBR material (base
-#FB9230 + emissive lift so it reads as a flat colour whatever the scene light). Built in
-metres (1.75 m tall) with a node-hierarchy walk cycle — arms ±24°, legs ±20° about X plus
-a 3 cm pelvis bob, 1 s loop, played automatically by Cesium's `runAnimations`. Set
-`CONFIG.hk3d.avatarUrl` to an absolute URL to swap in your own model, and
-`avatarNativeHeight` to match its modelling height.
+<details>
+<summary><strong>v50 — 修正 · frame rate regression</strong></summary>
 
-**API key & fair use**
+The 3D preview dropped to <10 fps after v48/v49 on both desktop and mobile. The per-frame JS
+was measured at 0.02 ms, so the loss was entirely GPU/draw cost. What changed:
 
-The demo key `3967f8f365694e0798af3e7678509421` is public and rate-limited. Apply to
-`3dmap@landsd.gov.hk` for your own free production key, then set `CONFIG.hk3d.apiKey`
-(or pass `?key=...` in `tilesetUrl`). Documented fair-use caps: 100 concurrent users and
-~5 GB/s aggregated bandwidth, so keep `maximumScreenSpaceError` ≈ 30 on mobile.
+1. `globe.show` had been switched back on in v48 (a stab at the render abort); it is off again —
+   no full-screen terrain pass per frame.
+2. **Render resolution is now capped to a pixel budget** instead of `CSS px × devicePixelRatio`:
+   `resolutionScale = 0.7` on touch devices and `0.8` when `devicePixelRatio ≥ 2` on desktop.
+   A 3× phone was previously asking the GPU to fill 9× the pixels; this is the single largest win.
+3. `antialias` (MSAA ×4) is disabled on touch devices; Cesium's FXAA stays off and the
+   slightly upscaled framebuffer hides the edge stair-steps.
+4. The HUD no longer touches the DOM every frame — `_syncHud` is throttled to 8 Hz (120 ms),
+   with forced updates on seek / mode change.
+5. `cacheBytes` / `maximumCacheOverflowBytes` / `foveatedScreenSpaceError` restored to the v47
+   values, and `maximumScreenSpaceError` is back to 30 (mobile) / 18 (desktop).
 
-**Known limits**
+`CONFIG.hk3d` gained no new keys; tune `resolutionScale` in `_initViewer` if you want sharper
+(v1) or smoother (0.6) output on a specific device.
 
-* Photogrammetry, not a model: very low camera angles end up inside walls; that's why the
-  aerial POV sits high and the avatar modes ride above the sampled surface.
-* Tiles and Cesium are online-only — the PWA cache deliberately excludes them.
-* If WebGL is unavailable or the tileset fails, the overlay falls back to the 2D map.
+</details>
+
+<details>
+<summary><strong>v49 — 修正 · "Rendering has stopped / Invalid array length"</strong></summary>
+
+The camera ray in `_warmUpCamera` was built with the ribbon offset *before* that offset exists
+(`_offset` is only set after sampling), so the destination height was `NaN`. A NaN camera makes
+Cesium's frustum split count `Math.ceil(log(far/near)/log(ratio))` non-finite, and assigning
+that to `frustumCommandsList.length` throws `RangeError` — killing the whole render. `_offset`
+is now initialised to 2.2 m in the constructor, the warm-up camera falls back to a finite
+altitude, and `_tick` / `_frameOverview` refuse to push a non-finite anchor into Cesium.
+
+</details>
 
 ---
 
@@ -581,40 +644,40 @@ Edit `js/config.js`:
 |`defaultOrigin`|Fallback when GPS is unavailable|
 |`kmbProxyBase` / `lrtProxyBase`|Local proxy paths used by the browser|
 
-\---
+---
 
-## Data \& attribution
+## Data & attribution
 
 This project uses open data and public APIs from:
 
-* **MTR Corporation / data.gov.hk** — train \& Light Rail schedules
+* **MTR Corporation / data.gov.hk** — train & Light Rail schedules
 * **Kowloon Motor Bus (KMB)** — routes, stops, ETA (`data.etabus.gov.hk`)
 * **Lands Department GeoData Store** — place search
-* **OpenStreetMap / OSRM** — geocoding \& walking routes
+* **OpenStreetMap / OSRM** — geocoding & walking routes
 
 Not affiliated with MTR, KMB, or the HKSAR Government. Schedule and ETA accuracy depend on upstream feeds.
 
-\---
+---
 
 ## Browser support
 
-* Chrome / Edge (desktop \& Android) — full PWA
+* Chrome / Edge (desktop & Android) — full PWA
 * Safari (iOS 16.4+ recommended for better PWA behaviour)
 * Firefox
 
 Geolocation, notifications, and “Add to Home Screen” depend on the host browser and HTTPS in production.
 
-\---
+---
 
 ## Roadmap (ideas)
 
-* \[ ] Stronger taxi / ride-hail estimates (experimental toggle exists)
-* \[ ] Citybus / NWFB integration
-* \[ ] Shareable event / path links
-* \[ ] Better offline ETA caching
-* \[ ] English UI toggle
+* [ ] Stronger taxi / ride-hail estimates (experimental toggle exists)
+* [ ] Citybus / NWFB integration
+* [ ] Shareable event / path links
+* [ ] Better offline ETA caching
+* [ ] English UI toggle
 
-\---
+---
 
 ## Contributing
 
@@ -624,7 +687,7 @@ Issues and pull requests are welcome. For planning logic changes, please test at
 2. **Landmark → station** → MTR + reasonable walk
 3. **Bus / minibus-only** corridors
 
-\---
+---
 
 ## License
 
@@ -635,7 +698,7 @@ If you publish a fork, a link back to this repo is appreciated.
 Copyright (c) 2026 Teiji HK contributors
 ```
 
-\---
+---
 
 ## Name
 
@@ -646,3 +709,5 @@ Copyright (c) 2026 Teiji HK contributors
 
 *Teiji* echoes the idea of **timing** (天時) — leaving at the right moment to arrive on time across Hong Kong’s transit network.
 
+
+> （注：部分内容由豆包 AI 生成）
