@@ -38,6 +38,13 @@ export class AppController {
       settingsService: this.settingsService,
     });
     this.notificationService = notificationService;
+
+    // 詳情頁實時班次輪詢（靜態托管也能做，只要頁面開著）
+    this._detailTimer = null;
+    this._detailEventId = null;
+    this._detailView?._stopChipTicker?.();
+    this._detailView = null;
+    this._pollingEtas = false;
   }
 
   async start() {
@@ -48,10 +55,55 @@ export class AppController {
     await this.notificationService.ensurePermission();
     this._showList();
 
-    setInterval(() => this._autoRefresh(), 15 * 60 * 1000);
+    setInterval(() => {
+      if (document.hidden) return;
+      this._autoRefresh();
+    }, 15 * 60 * 1000);
+  }
+
+  _stopDetailPolling() {
+    if (this._detailTimer) {
+      clearInterval(this._detailTimer);
+      this._detailTimer = null;
+    }
+    this._detailEventId = null;
+    this._detailView = null;
+    document.removeEventListener('visibilitychange', this._onVisibilityForDetail);
+  }
+
+  _startDetailPolling(id) {
+    if (this._detailTimer) clearInterval(this._detailTimer);
+    this._detailEventId = id;
+    // 30 秒一次：只重抓實時班次，不重新規劃路網
+    this._detailTimer = setInterval(() => {
+      if (document.hidden) return;
+      this._pollDetailEtas();
+    }, 30 * 1000);
+    // 回到前景立即刷新一次，避免背景期間的空白
+    document.addEventListener('visibilitychange', this._onVisibilityForDetail);
+  }
+
+  _onVisibilityForDetail = () => {
+    if (!document.hidden && this._detailEventId) this._pollDetailEtas();
+  };
+
+  async _pollDetailEtas() {
+    const id = this._detailEventId;
+    if (!id || this._pollingEtas) return;
+    this._pollingEtas = true;
+    try {
+      const result = await this.eventService.refreshEtas(id);
+      if (!result || this._detailEventId !== id || !this._detailView) return;
+      this._detailView.applyLiveUpdate(result.event);
+    } catch (e) {
+      console.warn('[etaPoll]', e);
+    } finally {
+      this._pollingEtas = false;
+    }
   }
 
   _showList() {
+    this._stopDetailPolling();
     const view = new EventListView({
       onAdd: () => this._showForm(),
       onSelect: (id) => this._showDetail(id),
@@ -63,6 +115,7 @@ export class AppController {
   }
 
   _showSettings() {
+    this._stopDetailPolling();
     const view = new SettingsView({
       settingsService: this.settingsService,
       onBack: () => this._showList(),
@@ -77,10 +130,12 @@ export class AppController {
   }
 
   _showForm() {
+    this._stopDetailPolling();
     const view = new EventFormView({
+      settingsService: this.settingsService,
       onCancel: () => this._showList(),
-      onSubmit: async (input) => {
-        await this.eventService.createEvent(input);
+      onSubmit: async (input, { onProgress } = {}) => {
+        await this.eventService.createEvent({ ...input, onProgress });
         this._showList();
       },
     });
@@ -89,6 +144,7 @@ export class AppController {
   }
 
   _showDetail(id) {
+    this._stopDetailPolling();
     const event = this.eventService.getById(id);
     if (!event) return this._showList();
 
@@ -141,6 +197,8 @@ export class AppController {
     LoadingView.hideDimmer();
     this.root.innerHTML = view.render(event);
     view.bind(this.root);
+    this._detailView = view;
+    this._startDetailPolling(id);
   }
 
   _showLoadingOverlay(variant, message) {
@@ -151,8 +209,16 @@ export class AppController {
     const events = this.eventService.list();
     const upcoming = events.filter((e) => e.targetArrival > new Date());
     for (const e of upcoming) {
-      try { await this.eventService.refreshEvent(e.id); }
-      catch (err) { console.warn('[autoRefresh]', err); }
+      try {
+        // 輕量刷新：背景只更新實時班次，避免每次都全量重規劃
+        await this.eventService.refreshEtas(e.id);
+      } catch (err) {
+        console.warn('[autoRefresh]', err);
+      }
+    }
+    if (this._detailView && this._detailEventId) {
+      const fresh = this.eventService.getById(this._detailEventId);
+      if (fresh) this._detailView.applyLiveUpdate(fresh);
     }
   }
 }

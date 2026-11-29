@@ -1,4 +1,5 @@
 import { EtaService } from './EtaService.js';
+import { IS_LOCAL_DEV } from './RuntimeEnv.js';
 import { CONFIG } from '../config.js';
 import { fetchJsonWithCorsFallback } from './CorsFetchService.js';
 
@@ -21,8 +22,8 @@ export class LrtEtaService extends EtaService {
     const url = `${this.apiBase}?station_id=${encodeURIComponent(stationId)}&with_special=0`;
     let json = null;
 
-    // Prefer local proxy if present
-    if (CONFIG.lrtProxyBase) {
+    // 只在本機開發時用代理；靜態托管直接打官方 API
+    if (CONFIG.lrtProxyBase && IS_LOCAL_DEV) {
       try {
         const res = await fetch(
           `${CONFIG.lrtProxyBase}/getSchedule?station_id=${encodeURIComponent(stationId)}&with_special=0`,

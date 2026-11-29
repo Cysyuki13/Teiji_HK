@@ -247,6 +247,110 @@ was measured at 0.02 ms, so the loss was entirely GPU/draw cost. What changed:
 `CONFIG.hk3d` gained no new keys; tune `resolutionScale` in `_initViewer` if you want sharper
 (v1) or smoother (0.6) output on a specific device.
 
+**v66 — static-hosting release hardening (no server required)**
+
+* **Live ETAs poll every 30 s on the detail screen.** A lightweight `EventService.refreshEtas()`
+  re-fetches only the real-time arrivals (MTR / KMB / LRT) and recalculates timetable, without
+  re-planning the whole network. Timelines, "預計到達" and the drawer's departure time are
+  patched in place, so the map, expanded cards and scroll position are untouched.
+* **Freshness stamp.** The detail top bar now shows `更新於 N 秒前` — green under 90 s,
+  amber past 90 s, grey past 3 min. If every API call fails, the stamp is **not** refreshed:
+  the app never pretends stale data is fresh.
+* **No fake "real-time" overwrite.** Headway estimates returned after an API failure no longer
+  replace a previously fetched real ETA.
+* **Background polling pauses** while the page is hidden and fires immediately on return
+  (`visibilitychange`), and the 15-minute global refresh now only updates ETAs instead of
+  re-planning every trip.
+* **No `/api/*` 404s on GitHub Pages.** `js/services/RuntimeEnv.js` exposes `IS_LOCAL_DEV`;
+  the KMB/LRT proxies are probed and used only on localhost, so the hosted build talks to
+  `data.etabus.gov.hk` / MTR / LRT CORS endpoints directly.
+* **Honest notification copy.** Web notifications only fire while the page is open, and both
+  the settings row and the notification body now say so.
+* **Service worker precaches every module** (57 files, no stale `?v=61` query strings) and
+  `CONFIG.cacheNames.app` matches `v66`, so an update cannot leave a half-old bundle behind.
+* **Mid-route stop sequences persist.** `viaStops` / `boardStopId` / `alightStopId` are now
+  serialised with the itinerary — previously they were dropped on reload and the 3D preview
+  fell back to a straight line between boarding and alighting stops.
+
+**v65 — stop cutting corners, sample heights from up close**
+
+* **交通段不再做 Chaikin 平滑。** OSRM 回來的折線本身已經每 5–15 m 有一點，再平滑
+  一次會把清水灣道髮夾彎、迴旋處內圈削成捷徑——畫面上就是「路線切過樹林／橫越迴旋處」。
+  現在巴士／小巴直接用引擎折線，只做等距重採樣（沿線取點，不會切角）；步行保留一次平滑。
+* **貼地取樣改成沿線拉近。** 3D 圖磚按 LOD 串流，相機在總覽高度時樹冠、樓頂、商場上蓋
+  會被併成大片斜面，同一點可以取到 160 m（實際路面 10 m）。現在每 ~500 m 把鏡頭移到
+  該段上空、用播放時的視角高度（`cam.alt`、`cam.pitch`）取樣，取樣完再回到總覽機位。
+  抽驗 坑口站→科大 四個點：29.8 / 9.2 / 27.4 / 156.9 m，對比 SRTM 30 m 地形
+  26 / 8 / 26 / 144 m，已經回到地形量級（最後一點仍略高，是路段兩旁的樹冠）。
+* **補抬上限 2.5 m。** 舊的「低於地面就抬回」沒有上限，粗層網格一報高就會把整段線抬上
+  樹頂；現在最多只抬 2.5 m。
+
+**v64 — path sits on the street, walking prefers footways**
+
+* **Height sampling no longer samples rooftops.** A single vertical ray at a road point
+  hits whatever is above it — the 3D tiles are extruded buildings, so a footpath beside a
+  tower returned the tower roof (measured 165 m for a street at ~10 m). Points are now
+  sampled as a ring of nine probes (centre + 8 directions at 12 m) and the **lowest** value
+  is used, which lands on the street instead of the roof of the mall above it. Wide flyovers
+  still resolve to their deck, because the whole ring sits on it.
+* **The line no longer floats in 总览.** Overview mode used to add a flat `+8 m` to the
+  sampled ground; it is now `+1.8 m` (aerial `+1.1`, close-up `+0.85`), and the base offset
+  dropped from `2.2 m` to `0.85 m` via the new `CONFIG.hk3d.pathOffset`. Both are config
+  knobs — raise them if the line ever clips into the terrain.
+* **Walking prefers footways.** Walk legs now ask Valhalla for a `pedestrian` route with
+  `use_roads: 0.3` and ferries disabled, so the line follows mapped footpaths and crossings
+  instead of the OSRM shortest path down the middle of a carriageway. `routed-foot` stays as
+  fallback, then the arc.
+* Clearing lift reduced from 0.5 m to 0.3 m so the validation pass stops pushing the line
+  back up.
+
+**v63 — real road-following geometry, no loops, no fake walking**
+
+All of this is generic: it only reads coordinates and the routing engine's own distance,
+so it applies to every bus / minibus / walk leg of every trip. No route numbers, no stop
+names, no baked polylines.
+
+* **Walking uses an actual foot profile.** `router.project-osrm.org/route/v1/foot` silently
+  serves car routing (a 4.3 km walk came back as 10,021 m / 742 s ≈ 48 km/h), which is where
+  the “walk straight onto a highway and loop around a one-way block” look came from.
+  Foot legs now go to `routing.openstreetmap.de/routed-foot` (also CORS `*`), and
+  `CONFIG.osrmWalkApi` points there too, so walk minutes in the planner are realistic.
+* **Bus legs are validated instead of blindly trusting the engine.**
+  `legCoords()` no longer hands every intermediate stop to OSRM as a hard waypoint (a stop
+  on the opposite carriageway, e.g. 牛池灣轉車站's two sides, forced a 2,225 m detour for a
+  502 m hop). Legs are now routed in 4-point windows with a detour cap
+  (`routedDistance / straight-line sum <= 1.6`); a window that fails is re-routed pair by
+  pair, and a pair that still fails is bridged with a short arc instead of a giant loop.
+* **Loop detection / trimming.** A route counts as a loop when it travels > 260 m, turns
+  > 200° and ends up less than 45 % of its own length away from where it started;
+  `trimLoops()` additionally removes excursions that come back within 18 m of an earlier
+  point while staying inside a 240 m radius. Hairpins on 清水灣道 are safe: they keep
+  advancing, so neither test fires.
+* **No corner-cutting on winding roads.** Transit legs get one Chaikin pass instead of two,
+  so 91M-style switchbacks are no longer smoothed into a diagonal that looks off-road.
+* Measured on 91M (寶林 → 鑽石山, 29 stops): drawn length 17.6 km → 14.2 km, the
+  牛池灣 opposite-carriageway hop 2.2 km → 0.5 km, and the 4.3 km 油塘 → 科大 walk 10.0 km
+  → 7.2 km with true endpoints.
+
+**v62 — pick your transport modes, and watch the planner actually progress**
+
+* New 這次搜尋使用的交通方式 block at the bottom of the 新增行程 form: six toggles
+  (港鐵 / 巴士 / 專線小巴 / 輕鐵 / 步行 / 的士). The switch state is prefilled from
+  Settings → preferred modes, at least one mode has to stay on, and the choice is stored
+  on the event as `modePrefs` so every re-plan (edit / retarget / pull-to-refresh) keeps it.
+* `RoutePlanningService.plan(origin, dest, { modes, onProgress })` now takes a per-call
+  override set: with a mode switched off, every step that would look for it is skipped —
+  no MTR station lookup, no KMB feeder scan, no minibus/LRT branch, no taxi estimate — so
+  the search is both narrower and faster. Falls back to the global Settings prefs when
+  `modes` is omitted.
+* The planning overlay now shows a real progress read-out under the animation: a gold
+  track, the current step (載入九巴路網… / 計算港鐵轉乘組合… / 抓取實時班次…), and the
+  percentage in the corner. `plan()` reports ~20 anchors (2 → 100 %); the volorf block
+  animation is untouched and still runs.
+* `LoadingView.showDimmer(variant, msg, { progress:true })` returns a
+  `{ setProgress(pct, label), hide }` handle; the bar uses a 0.25 s width transition and
+  `tabular-nums`, so the numbers never jitter the layout.
+
 **v61 — fix: 收起 actually folds into the circle**
 
 * `.r3d-ghost.is-expanded` declared `display:flex` after `.r3d-ghost[hidden]`, so once the

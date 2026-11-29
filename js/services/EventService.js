@@ -7,6 +7,7 @@ import { CONFIG } from '../config.js';
 export class EventService {
   constructor({ storage, etaService, notificationService, settingsService = null }) {
     this.storage = storage;
+    this.etaService = etaService;
     this.notificationService = notificationService;
     this.settingsService = settingsService;
     this.planner = new RoutePlanningService({ etaService, storage, settingsService });
@@ -25,11 +26,13 @@ export class EventService {
     this.storage.set('events', events.map((e) => e.toJSON()));
   }
 
-  async createEvent({ title, origin, destination, targetArrival }) {
+  async createEvent({ title, origin, destination, targetArrival, modes = null, onProgress = null }) {
     const startLoc = origin?.hasCoords ? origin : new Location(CONFIG.defaultOrigin);
 
     const itineraries = await this.planner.plan(startLoc, destination, {
       arriveBy: targetArrival,
+      modes,
+      onProgress,
     });
     const computed = this.calculator.computeAll(itineraries, new Date(), targetArrival);
 
@@ -39,6 +42,7 @@ export class EventService {
       destination,
       targetArrival,
       itineraries: computed,
+      modePrefs: Array.isArray(modes) && modes.length ? modes : null,
     });
     event.chosenItineraryId = event.bestItinerary?.id ?? null;
 
@@ -190,6 +194,7 @@ export class EventService {
       const startLoc = event.origin?.hasCoords ? event.origin : new Location(CONFIG.defaultOrigin);
       const fresh = await this.planner.plan(startLoc, event.destination, {
         arriveBy: event.targetArrival,
+        modes: event.modePrefs,
       });
       const chosenLabel = event.chosenItinerary?.label ?? null;
       const chosenId = event.chosenItineraryId;
@@ -236,6 +241,7 @@ export class EventService {
     const startLoc = event.origin?.hasCoords ? event.origin : new Location(CONFIG.defaultOrigin);
     const fresh = await this.planner.plan(startLoc, event.destination, {
       arriveBy: newTargetArrival,
+      modes: event.modePrefs,
     });
 
     const chosenLabel = event.chosenItinerary?.label ?? null;
@@ -287,6 +293,7 @@ export class EventService {
     const startLoc = event.origin?.hasCoords ? event.origin : new Location(CONFIG.defaultOrigin);
     const fresh = await this.planner.plan(startLoc, event.destination, {
       arriveBy: event.targetArrival,
+      modes: event.modePrefs,
     });
 
     const chosenLabel = event.chosenItinerary?.label ?? null;
@@ -324,6 +331,50 @@ export class EventService {
 
     this._persist(event);
     return event;
+  }
+
+  /**
+   * 輕量刷新：只重抓實時班次（不重新規劃路網），供詳情頁 30 秒輪詢使用。
+   * 任何單一 API 失敗都不影響其他路線；回傳是否有實際更新。
+   */
+  async refreshEtas(id) {
+    const event = this.getById(id);
+    if (!event) return null;
+    const now = new Date();
+    let any = false;
+
+    for (const it of event.itineraries) {
+      for (const seg of it.segments ?? []) {
+        if (typeof seg.isTransit === 'function' ? !seg.isTransit() : false) continue;
+        try {
+          const next = await this.etaService.getNextArrival(seg, now);
+          // 只接受真正的實時班次；API 失敗時的「班次推算」不可蓋掉既有實時值
+          if (next?.isRealEta && next.eta instanceof Date && !Number.isNaN(next.eta.getTime())) {
+            seg.eta = next.eta;
+            seg.isRealEta = !!next.isRealEta;
+            any = true;
+          }
+        } catch {
+          /* 個別路線失敗：保留舊值 */
+        }
+      }
+    }
+
+    const recomputed = this.calculator.computeAll(event.itineraries, now, event.targetArrival);
+    // 保留使用者層級的設定（備註、提醒開關、自訂標記）
+    const prev = new Map(event.itineraries.map((i) => [i.id, i]));
+    for (const it of recomputed) {
+      const old = prev.get(it.id);
+      if (!old) continue;
+      if (old.remarks != null) it.remarks = old.remarks;
+      if (old.notificationsEnabled != null) it.notificationsEnabled = old.notificationsEnabled;
+      if (old.isUserSaved) it.isUserSaved = old.isUserSaved;
+    }
+    if (!any) return { event, updated: false };
+    event.itineraries = recomputed;
+    event.etasUpdatedAt = now;
+    this._persist(event);
+    return { event, updated: any };
   }
 
   async deleteEvent(id) {

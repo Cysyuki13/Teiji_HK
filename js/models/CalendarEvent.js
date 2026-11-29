@@ -7,6 +7,8 @@ export class CalendarEvent {
     id, title, origin = null, destination, targetArrival,
     itineraries = [], chosenItineraryId = null,
     createdAt = new Date(), notificationIds = [],
+    modePrefs = null,
+    etasUpdatedAt = null,
   } = {}) {
     this.id = id ?? crypto?.randomUUID?.() ?? `ev-${Date.now()}`;
     this.title = title;
@@ -17,6 +19,10 @@ export class CalendarEvent {
     this.chosenItineraryId = chosenItineraryId;
     this.createdAt = createdAt;
     this.notificationIds = notificationIds;
+    // 建立這個行程時勾選的交通方式（null = 跟隨設定）；重新規劃時沿用
+    this.modePrefs = Array.isArray(modePrefs) ? modePrefs : null;
+    // 最後一次成功抓取實時班次的時間（用於詳情頁「更新於」提示）
+    this.etasUpdatedAt = etasUpdatedAt ? new Date(etasUpdatedAt) : null;
   }
 
   get chosenItinerary() {
@@ -43,6 +49,8 @@ export class CalendarEvent {
       chosenItineraryId: this.chosenItineraryId,
       createdAt: this.createdAt.toISOString(),
       notificationIds: this.notificationIds,
+      modePrefs: this.modePrefs,
+      etasUpdatedAt: this.etasUpdatedAt ? this.etasUpdatedAt.toISOString() : null,
     };
   }
 
@@ -52,6 +60,7 @@ export class CalendarEvent {
       origin: obj.origin ? Location.fromJSON(obj.origin) : null,
       destination: Location.fromJSON(obj.destination),
       targetArrival: new Date(obj.targetArrival),
+      etasUpdatedAt: obj.etasUpdatedAt ? new Date(obj.etasUpdatedAt) : null,
       itineraries: (obj.itineraries || []).map((i) => {
         const it = Itinerary.fromJSON(i);
         it.segments = (i.segments || []).map((s) => {
@@ -65,6 +74,9 @@ export class CalendarEvent {
             stopId: s.stopId, lineCode: s.lineCode,
             stationCode: s.stationCode, serviceType: s.serviceType,
             isRealEta: s.isRealEta ?? false,
+            viaStops: Array.isArray(s.viaStops) ? s.viaStops : [],
+            boardStopId: s.boardStopId ?? null,
+            alightStopId: s.alightStopId ?? null,
           });
           seg.departAt = s.departAt ? new Date(s.departAt) : null;
           seg.arriveAt = s.arriveAt ? new Date(s.arriveAt) : null;
@@ -75,6 +87,7 @@ export class CalendarEvent {
       chosenItineraryId: obj.chosenItineraryId,
       createdAt: new Date(obj.createdAt),
       notificationIds: obj.notificationIds || [],
+      modePrefs: Array.isArray(obj.modePrefs) ? obj.modePrefs : null,
     });
   }
 }

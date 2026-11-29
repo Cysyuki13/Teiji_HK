@@ -65,6 +65,10 @@ export class Itinerary {
         stopId: s.stopId, lineCode: s.lineCode,
         stationCode: s.stationCode, serviceType: s.serviceType,
         isRealEta: s.isRealEta,
+        // 中途站序（巴士／小巴）：3D 逐站串接幾何需要，否則重開 App 後會退回大斜線
+        viaStops: s.viaStops?.length ? s.viaStops : null,
+        boardStopId: s.boardStopId ?? null,
+        alightStopId: s.alightStopId ?? null,
         departAt: s.departAt ? s.departAt.toISOString() : null,
         arriveAt: s.arriveAt ? s.arriveAt.toISOString() : null,
       })),

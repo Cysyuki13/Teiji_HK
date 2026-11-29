@@ -27,9 +27,20 @@ export const ROUTE_MODE_COLORS = {
   taxi: '#8b8d90',
 };
 
-const OSRM_BASE = 'https://router.project-osrm.org/route/v1';
+// 行車與步行用不同的路由服務：
+// - project-osrm.org 的「foot」其實是汽車 profile（4.3 km 的步行回 48 km/h），
+//   所以步行改走 routing.openstreetmap.de 的 routed-foot，兩者 CORS 都是 *
+const OSRM_BASES = {
+  driving: 'https://router.project-osrm.org/route/v1/driving',
+  foot: 'https://routing.openstreetmap.de/routed-foot/route/v1/driving',
+};
+const VALHALLA_URL = 'https://valhalla1.openstreetmap.de/route';
 const CACHE = new Map(); // key -> Promise<coords>
 const MAX_POINTS_PER_LEG = 380;
+
+/** 繞路上限：實走距離 / 站與站直線總和，超過就視為引擎繞了一大圈 */
+const DETOUR_MAX = 1.6;
+const FOOT_DETOUR_MAX = 2.6;
 
 const norm = (name) =>
   String(name ?? '')
@@ -231,6 +242,7 @@ function chaikin(coords, iterations = 2) {
   let pts = coords;
   for (let k = 0; k < iterations; k += 1) {
     if (pts.length < 3) break;
+    if (pts.length < 3) break;
     const out = [pts[0]];
     for (let i = 0; i < pts.length - 1; i += 1) {
       const p = pts[i];
@@ -297,9 +309,10 @@ async function osrmRoute(profile, points, timeoutMs = 7000) {
   const key = `${profile}|${pts.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|')}`;
   if (CACHE.has(key)) return CACHE.get(key);
 
+  const base = OSRM_BASES[profile] ?? OSRM_BASES.driving;
   const promise = (async () => {
     const path = pts.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
-    const url = `${OSRM_BASE}/${profile}/${path}?overview=full&geometries=geojson&continue_straight=false`;
+    const url = `${base}/${path}?overview=full&geometries=geojson&continue_straight=false`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -324,32 +337,259 @@ async function osrmRoute(profile, points, timeoutMs = 7000) {
 }
 
 /**
- * 多點路徑：OSRM 公共伺服器對單次請求的途經點數量有限制，這裡把長鏈
- * （例如 40 個巴士中途站）切成每段 9 點的視窗並行查詢，再把折線接起來。
+ * 步行幾何：優先 Valhalla 的 pedestrian costing。
+ * 它會把「盡量走路面以外的人行道／行人路」寫進成本（use_roads 越低越依賴行人路），
+ * 而 OSRM 的 foot 只看最短，常把你放回馬路中線。取不到才退回 routed-foot。
  */
-async function osrmRouteChain(profile, points, { chunk = 9, timeoutMs = 8000 } = {}) {
+function decodePolyline6(str) {
+  const out = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  while (index < str.length) {
+    let b;
+    let shift = 0;
+    let result = 0;
+    do {
+      b = str.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+
+    shift = 0;
+    result = 0;
+    do {
+      b = str.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+
+    out.push({ lat: lat / 1e6, lng: lng / 1e6 });
+  }
+  return out;
+}
+
+async function valhallaFootRoute(a, b, timeoutMs = 7000) {
+  const key = `valhalla|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  if (CACHE.has(key)) return CACHE.get(key);
+
+  const promise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(VALHALLA_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          locations: [
+            { lat: a.lat, lon: a.lng },
+            { lat: b.lat, lon: b.lng },
+          ],
+          costing: 'pedestrian',
+          costing_options: { pedestrian: { use_roads: 0.3, use_ferry: 0, walking_speed: 4.8 } },
+          shape_format: 'geojson',
+        }),
+      });
+      if (!res.ok) throw new Error(`valhalla HTTP ${res.status}`);
+      const json = await res.json();
+      const shapes = (json?.trip?.legs ?? []).map((l) => l.shape).filter(Boolean);
+      if (!shapes.length) throw new Error('valhalla empty');
+      const out = [];
+      for (const sh of shapes) {
+        const pts = Array.isArray(sh)
+          ? sh.map(([lng, lat]) => ({ lat, lng }))
+          : typeof sh === 'string'
+            ? decodePolyline6(sh)
+            : [];
+        for (const pt of pts) {
+          if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) continue;
+          const last = out[out.length - 1];
+          if (last && haversine(last, pt) < 2) continue;
+          out.push(pt);
+        }
+      }
+      return out.length >= 2 ? out : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+
+  CACHE.set(key, promise);
+  try {
+    return await promise;
+  } catch (e) {
+    CACHE.delete(key);
+    return null;
+  }
+}
+
+/**
+ * 逐點檢查的替代方案：不再「把所有中途站硬塞給引擎」。
+ *
+ * 舊做法把上車站→每一個中途站→落車站整串丟給 OSRM，只要其中一站是對面
+ * 行車線的巴士站（例如牛池灣轉車站兩邊），引擎就必須繞一大圈去「經過」它，
+ * 畫出來就是無故轉圈、走遠再折返。
+ *
+ * 現在改成：
+ *  1. 以 window 個點（預設 4，即 3 段）為一次查詢，先看整段的繞路比；
+ *  2. 繞路比合格（<= 1.6）才採用，否則把該視窗拆成逐段查；
+ *  3. 逐段仍不合格（對面線、站牌在迴旋處內、單程路盡頭）就改用短弧線接上，
+ *     寧可少一段路形，也不要畫出 2 公里的大圈；
+ *  4. 最後統一清掉折返形成的閉環（見 trimLoops）。
+ * 全程只依賴座標與 API 回傳的距離，不含任何路線號或固定路徑。
+ */
+function straightSum(pts) {
+  let d = 0;
+  for (let i = 1; i < pts.length; i += 1) d += haversine(pts[i - 1], pts[i]);
+  return d;
+}
+
+function detourRatio(coords, pts) {
+  const straight = straightSum(pts);
+  const routed = pathDistance(coords);
+  return straight > 40 ? routed / straight : 1;
+}
+
+/**
+ * 清掉繞圈：若後面的點回到前面某一點附近（< closeM），而且中間沿線走了
+ * 超過 backM，同時整個迴圈都擠在 radiusCap 之內，就判定是「原地兜圈」並剪掉。
+ * radiusCap 是關鍵——山上（清水灣道）的髮夾彎兩條車道只隔十幾米，
+ * 但整段會不斷向外延伸，不會被誤剪。
+ */
+function bearing(a, b) {
+  const y = Math.sin(((b.lng - a.lng) * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180);
+  const x =
+    Math.cos((a.lat * Math.PI) / 180) * Math.sin((b.lat * Math.PI) / 180) -
+    Math.sin((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) *
+      Math.cos(((b.lng - a.lng) * Math.PI) / 180);
+  return Math.atan2(y, x);
+}
+
+/** 沿線累積轉向角（度）：判斷「兜了一個圈」比判斷單一轉角可靠 */
+function cumTurn(coords) {
+  let total = 0;
+  for (let i = 1; i < coords.length - 1; i += 1) {
+    const a = bearing(coords[i - 1], coords[i]);
+    const b = bearing(coords[i], coords[i + 1]);
+    let d = b - a;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    total += d;
+  }
+  return (total * 180) / Math.PI;
+}
+
+/**
+ * 是否「原地兜圈」：路線走了很長，但起終點幾乎沒前進，而且累積轉向接近一整圈。
+ * 真正穿山越嶺的髮夾彎雖然轉向也大，但一路向北推進（net 不會小），所以不會誤判。
+ */
+function looksLikeLoop(coords) {
+  if (coords.length < 6) return false;
+  const path = pathDistance(coords);
+  const net = haversine(coords[0], coords[coords.length - 1]);
+  const turn = Math.abs(cumTurn(coords));
+  return path > 260 && turn > 200 && net < path * 0.45;
+}
+
+function trimLoops(coords, { closeM = 18, backM = 150, radiusCap = 240 } = {}) {
+  if (coords.length < 5) return coords;
+  const out = [coords[0]];
+  const cum = [0];
+  for (let i = 1; i < coords.length; i += 1) {
+    const p = coords[i];
+    for (let j = out.length - 4; j >= 0; j -= 1) {
+      if (haversine(out[j], p) >= closeM) continue;
+      const along = cum[cum.length - 1] - cum[j];
+      if (along <= backM) continue;
+      let spread = 0;
+      for (let k = j; k < out.length; k += 1) spread = Math.max(spread, haversine(out[j], out[k]));
+      if (spread > radiusCap) continue;
+      // 髮夾彎與兜圈的差別：兜圈回到 j 之後仍朝同一個方向走；髮夾彎是掉頭。
+      if (j + 1 < out.length) {
+        const outBearing = bearing(out[j], out[j + 1]);
+        const inBearing = bearing(out[out.length - 2] ?? out[j], p);
+        const diff = Math.abs(((outBearing - inBearing + Math.PI * 3) % (Math.PI * 2)) - Math.PI) * 180 / Math.PI;
+        // diff 是「方向差」：180 表示完全反向（髮夾），0 表示同向（兜圈）
+        if (diff > 100) continue;
+      }
+      out.length = j + 1;
+      cum.length = j + 1;
+      break;
+    }
+    const last = out[out.length - 1];
+    const step = haversine(last, p);
+    if (step > 3) {
+      out.push(p);
+      cum.push(cum[cum.length - 1] + step);
+    } else if (step > 0.5) {
+      out[out.length - 1] = p;
+    }
+  }
+  return out;
+}
+
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const i = cursor++;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+/**
+ * @param {'driving'|'foot'} profile
+ * @param {{lat:number,lng:number}[]} points 站序／端點座標
+ * @param {{maxRatio?:number, window?:number}} [opts]
+ */
+async function routeValidated(profile, points, opts = {}) {
+  const maxRatio = opts.maxRatio ?? DETOUR_MAX;
+  const window = Math.max(3, opts.window ?? 4);
   const pts = uniqPoints(points);
   if (pts.length < 2) return null;
-  if (pts.length <= chunk) return osrmRoute(profile, pts, timeoutMs);
 
   const slices = [];
-  for (let i = 0; i < pts.length - 1; i += chunk - 1) {
-    const part = pts.slice(i, Math.min(pts.length, i + chunk));
-    if (part.length >= 2) slices.push(part);
+  if (pts.length <= window) slices.push(pts);
+  else {
+    for (let i = 0; i < pts.length - 1; i += window - 1) {
+      const part = pts.slice(i, Math.min(pts.length, i + window));
+      if (part.length >= 2) slices.push(part);
+    }
   }
 
-  const parts = await Promise.all(slices.map((sl) => osrmRoute(profile, sl, timeoutMs)));
-  if (parts.some((x) => !x)) return null;
+  const parts = await mapLimit(slices, 3, async (sl) => {
+    const whole = await osrmRoute(profile, sl);
+    if (whole && detourRatio(whole, sl) <= maxRatio && !looksLikeLoop(whole)) return whole;
+
+    // 整個視窗不合格（繞路太遠或原地兜圈）：逐段驗，逐段也不合格就用短弧線
+    const rebuilt = [];
+    for (let k = 1; k < sl.length; k += 1) {
+      const pair = [sl[k - 1], sl[k]];
+      const one = await osrmRoute(profile, pair);
+      if (one && detourRatio(one, pair) <= maxRatio && !looksLikeLoop(one)) rebuilt.push(one);
+      else rebuilt.push(arcBetween(pair[0], pair[1], 0.03));
+    }
+    return rebuilt.flat();
+  });
 
   const out = [];
   for (const part of parts) {
+    if (!part) continue;
     for (const c of part) {
       const last = out[out.length - 1];
-      if (last && haversine(last, c) < 1) continue;
+      if (last && haversine(last, c) < 2) continue;
       out.push(c);
     }
   }
-  return out.length >= 2 ? out : null;
+  if (out.length < 2) return null;
+  return trimLoops(out);
 }
 
 /* ------------------------------------------------------------------ */
@@ -401,7 +641,11 @@ async function legCoords(segment) {
   }
 
   if (!segment.isTransit()) {
-    const walk = await osrmRoute('foot', [a, b]);
+    const vh = await valhallaFootRoute(a, b);
+    if (vh && detourRatio(vh, [a, b]) <= FOOT_DETOUR_MAX && !looksLikeLoop(vh)) {
+      return trimLoops(vh);
+    }
+    const walk = await routeValidated('foot', [a, b], { maxRatio: FOOT_DETOUR_MAX });
     return walk ?? arcBetween(a, b, 0.12);
   }
 
@@ -421,7 +665,7 @@ async function legCoords(segment) {
     })
     .filter(Boolean);
   const chain = [a, ...via, b].filter(Boolean);
-  const drive = await osrmRouteChain('driving', chain);
+  const drive = await routeValidated('driving', chain, { window: 4, maxRatio: DETOUR_MAX });
   if (drive) return drive;
 
   // 連中途站圖都拿不到時，退化成「逐站連線 + 弧度」的視覺替代
@@ -459,7 +703,9 @@ export async function buildRouteGeometry(itinerary, meta = {}) {
 
     // 巴士／小巴逐站串接後點數較多，放寬上限以免把站與站之間的轉角削平
     const maxPts = seg.mode === 'bus' || seg.mode === 'minibus' ? 640 : MAX_POINTS_PER_LEG;
-    const smoothed = resample(chaikin(coords, 2), maxPts);
+    // 引擎回傳的折線本身已夠密，再平滑只會把清水灣道髮夾彎、迴旋處內圈削成捷徑，
+    // 看起來就是「路線穿過樹林／切過迴旋處」。所以交通段完全不平滑，步行只平滑一次。
+    const smoothed = resample(chaikin(coords, seg.isTransit() ? 0 : 1), maxPts);
     const distance = pathDistance(smoothed);
     if (distance < 20) return;
 

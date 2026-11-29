@@ -1,4 +1,5 @@
 import { EtaService } from './EtaService.js';
+import { IS_LOCAL_DEV } from './RuntimeEnv.js';
 import { CONFIG } from '../config.js';
 import { fetchJsonWithCorsFallback } from './CorsFetchService.js';
 
@@ -8,7 +9,8 @@ let _proxyProbePromise = null;
 
 async function probeKmbProxy() {
   if (_proxyOk !== null) return _proxyOk;
-  if (!CONFIG.kmbProxyBase) {
+  // 靜態托管（GitHub Pages）沒有 /api 代理，直接跳過探測，避免 404 與額外延遲
+  if (!CONFIG.kmbProxyBase || !IS_LOCAL_DEV) {
     _proxyOk = false;
     return false;
   }

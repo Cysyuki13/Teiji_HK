@@ -698,6 +698,44 @@ body.hk-modal-open {
   color: var(--text);
   letter-spacing: 0.04em;
 }
+.hk-progress {
+  margin-top: 14px;
+  width: min(250px, 64vw);
+  align-self: center;
+}
+.hk-progress-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.hk-progress-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.22s ease-out;
+}
+.hk-progress-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.hk-progress-step {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hk-progress-pct {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
 .hk-loader-sub {
   font-size: 12px;
   color: var(--text-dim);
@@ -794,6 +832,20 @@ body.hk-map-fullscreen-lock { overflow: hidden; }
   align-items: center;
   gap: 8px;
 }
+.eta-fresh {
+  font-size: 11px;
+  font-family: var(--mono);
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-faint);
+  white-space: nowrap;
+  transition: color 0.2s, border-color 0.2s;
+}
+.eta-fresh[data-state="ok"] { color: #1f9d63; border-color: rgba(31, 157, 99, 0.45); }
+.eta-fresh[data-state="warn"] { color: #c98a1b; border-color: rgba(201, 138, 27, 0.45); }
+.eta-fresh[data-state="stale"] { color: var(--text-faint); }
 .hk-map-trigger-btn.is-open {
   border-color: var(--accent);
   background: var(--accent-dim);
@@ -1606,6 +1658,38 @@ body.hk-map-fullscreen-lock { overflow: hidden; }
   gap: 0;
   border: 1px solid var(--line);
 }
+.form-mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.form-mode-row {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.015);
+}
+.form-mode-row:last-child {
+  border-bottom: none;
+}
+.form-mode-row .settings-mode-desc {
+  font-size: 10.5px;
+}
+.form-mode-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-faint);
+  line-height: 1.45;
+}
+.form-mode-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--accent);
+}
+
 .settings-mode-row {
   display: flex;
   align-items: center;

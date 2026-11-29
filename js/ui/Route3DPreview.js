@@ -67,7 +67,7 @@ export class Route3DPreview {
     // 速度：滑桿 0–100 映射到 speedMin–speedMax（指數刻度，慢速段更細）
     this._speedMin = CONFIG.hk3d?.speedMin ?? 0.02;
     this._speedMax = CONFIG.hk3d?.speedMax ?? 1;
-    this._offset = 2.2;
+    this._offset = CONFIG.hk3d.pathOffset ?? 0.85;
     // 相機朝向：false = 鎖定正北（畫面不會隨路徑方向旋轉）
     this._followHeading = CONFIG.hk3d?.cameraFollowHeading === true;
     this._speed = clamp(CONFIG.hk3d?.speedDefault ?? 0.35, this._speedMin, this._speedMax);
@@ -897,6 +897,30 @@ export class Route3DPreview {
     }
   }
 
+  /**
+   * 取樣一個「街道面」高度：單點射線很容易打在 3D 圖磚的樓頂（建築物是垂直拉伸的
+   * 實體，腳下只要有樓面就回傳天台高度），路線就會浮在幾十米高空。這裡改用
+   * 中心點 + 8 個方向 12 m 的環狀取樣，取最低值——3D 圖磚的樓頂、平台、
+   * 上蓋商場都會高於實際街道面，取最低值才能貼回畫面看到的路面。
+   * 天橋／高架路面本身夠寬，環狀取樣仍會全部落在橋面上，所以不會沉到橋底。
+   */
+  _streetHeight(lng, lat, radius = 12) {
+    const dLat = radius / 111320;
+    const dLng = radius / (111320 * Math.cos((lat * Math.PI) / 180) || 1);
+    const vals = [];
+    const push = (x, y) => {
+      const h = this._sampleHeight(x, y);
+      if (Number.isFinite(h)) vals.push(h);
+    };
+    push(lng, lat);
+    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1],[0.7,0.7],[0.7,-0.7],[-0.7,0.7],[-0.7,-0.7]]) {
+      push(lng + dx * dLng, lat + dy * dLat);
+    }
+    if (!vals.length) return null;
+    vals.sort((a, b) => a - b);
+    return vals[0];
+  }
+
   async _rayGround(lng, lat) {
     // 只取「這一點」的深度高度；不使用 scene.pickFromRay（會在渲染中重入，Cesium 會報
     // Invalid array length 並停止渲染）。鄰近點偏移取樣會在山坡上取到較低地面，
@@ -1008,63 +1032,31 @@ export class Route3DPreview {
 
     // 第 1 輪：廣域視角（整條路線都在畫面上）逐點取樣。
     // Cesium3DTileset.getHeight 只對「已選中圖磚」做射線，所以視角必須覆蓋全線。
-    for (let n = 0; n < picked.length; n += 1) {
-      const p = picked[n];
-      p.h = this._sampleHeight(p.lng, p.lat);
-      if (n % 6 === 5) await nextFrame();
-      if (n % 16 === 0) this._status(`貼合地面高度… ${n}/${picked.length}`, 84);
-    }
+    // 貼地改成「沿線逐段拉近取樣」：3D 圖磚是按 LOD 串流的，相機拉遠時樹冠、樓頂、
+    // 上蓋商場都會被併成大片斜面，射線就會打到樹頂（同一點在總覽下可以是 160 m，
+    // 拉近卻是 10 m）。所以每 ~500 m 把鏡頭移到該段上空、用播放時的視角高度取樣。
+    const camAlt = (this._cam?.alt ?? 135) + (Number.isFinite(this._offset) ? this._offset : 0);
+    const pitch = this._cam?.pitch ?? -42;
+    const CHUNK = this._isMobile ? 34 : 46;
+    this._setSse(this._isMobile ? 40 : 28);
 
-    // 第 2 輪：把「缺值」與「與鄰點相差超過 8 m」（遠處粗層網格、樹冠、屋頂）的點
-    // 分群，逐群把鏡頭移到該處上空補拍，用細層網格重新取樣。
-    const suspects = () => {
-      const out = [];
-      picked.forEach((p, k) => {
-        if (p.h == null) {
-          out.push(p);
-          return;
-        }
-        const nb = [];
-        for (let d = -2; d <= 2; d += 1) {
-          const q = picked[k + d];
-          if (q && q !== p && q.h != null) nb.push(q.h);
-        }
-        if (!nb.length) return;
-        nb.sort((a, b) => a - b);
-        const m = nb[Math.floor(nb.length / 2)];
-        if (Math.abs(p.h - m) > 8) out.push(p);
+    for (let startIdx = 0; startIdx < picked.length; startIdx += CHUNK) {
+      const chunk = picked.slice(startIdx, startIdx + CHUNK);
+      const mid = chunk[Math.floor(chunk.length / 2)] ?? chunk[0];
+      const ahead = chunk[Math.min(chunk.length - 1, 12)] ?? mid;
+      const heading = this._bearing(mid, ahead);
+      this._viewer.camera.setView({
+        destination: Cesium.Cartesian3.fromDegrees(mid.lng, mid.lat, Number.isFinite(camAlt) ? camAlt : 150),
+        orientation: {
+          heading: Number.isFinite(heading) ? heading : 0,
+          pitch: Cesium.Math.toRadians(pitch),
+          roll: 0,
+        },
       });
-      return out;
-    };
-
-    // 取樣期間用粗層級：同樣的視野只需 1/4 的圖磚，開場時間大幅縮短
-    this._setSse(this._isMobile ? 64 : 44);
-
-    for (let round = 0; round < 2; round += 1) {
-      const list = suspects();
-      if (!list.length) break;
-
-      const clusters = [];
-      let cur = null;
-      let lastIdx = -99;
-      const gap = Math.max(24, stride * 10);
-      for (const p of list) {
-        const idx = picked.indexOf(p);
-        if (!cur || idx - lastIdx > gap) {
-          cur = { pts: [], i0: idx, i1: idx };
-          clusters.push(cur);
-        }
-        cur.pts.push(p);
-        cur.i1 = idx;
-        lastIdx = idx;
-      }
-
-      this._status(`補拍 ${round + 1}：${clusters.length} 段`, 88);
-      this._setSse(this._isMobile ? 48 : 32);
-      // 每輪最多 5 個鏡位，每個鏡位覆蓋 ~700 m 半徑，鄰近的群已在上面的 gap 合併
-      for (const cl of clusters.slice(0, 5)) {
-        await this._reshoot(cl.pts);
-      }
+      await this._waitTiles(this._isMobile ? 420 : 340);
+      for (const p of chunk) p.h = this._streetHeight(p.lng, p.lat);
+      this._status(`貼合地面高度… ${Math.min(picked.length, startIdx + CHUNK)}/${picked.length}`, 84);
+      await nextFrame();
     }
 
     const valid = picked.filter((p) => p.h != null).length;
@@ -1092,13 +1084,14 @@ export class Route3DPreview {
     const CLEAR = 0.5;
     for (let k = 0; k < picked.length; k += 1) {
       const a = picked[k];
-      const g = this._sampleHeight(a.lng, a.lat);
-      if (g != null && a.h < g + CLEAR) a.h = g + CLEAR;
+      const g = this._streetHeight(a.lng, a.lat);
+      // 補抬設上限：粗層網格偶爾回報過高的地面，沒有限制的話會把整段線抬到樹頂
+      if (g != null && a.h < g + CLEAR) a.h = Math.min(g + CLEAR, a.h + 2.5);
       const b = picked[k + 1];
       if (!b) break;
-      const gm = this._sampleHeight((a.lng + b.lng) / 2, (a.lat + b.lat) / 2);
+      const gm = this._streetHeight((a.lng + b.lng) / 2, (a.lat + b.lat) / 2);
       if (gm != null && (a.h + b.h) / 2 < gm + CLEAR) {
-        const lift = gm + CLEAR - (a.h + b.h) / 2;
+        const lift = Math.min(2.5, gm + CLEAR - (a.h + b.h) / 2);
         a.h += lift;
         b.h += lift;
       }
@@ -1135,6 +1128,9 @@ export class Route3DPreview {
       }
     }
 
+    // 取樣期間鏡頭沿線移動過，回到總覽機位
+    await this._frameRoute();
+
     return true;
   }
 
@@ -1152,7 +1148,7 @@ export class Route3DPreview {
     // 貼地完成後才需要細節：回到閒置精度
     this._setSse(this._idleSse());
     this._floating = !groundOk;
-    this._baseOffset = this._floating ? 26 : 2.2;
+    this._baseOffset = this._floating ? (CONFIG.hk3d.floatingPathOffset ?? 26) : (CONFIG.hk3d.pathOffset ?? 0.85);
     this._offset = this._baseOffset;
 
     // 建立取樣表（供動畫逐格查詢）
@@ -1193,7 +1189,7 @@ export class Route3DPreview {
         Cesium.Cartesian3.fromDegrees(c.lng, c.lat, (heights[i] ?? 0) + this._offset)
       );
       const casingPositions = leg.coordinates.map((c, i) =>
-        Cesium.Cartesian3.fromDegrees(c.lng, c.lat, (heights[i] ?? 0) + this._offset - 1.6)
+        Cesium.Cartesian3.fromDegrees(c.lng, c.lat, (heights[i] ?? 0) + this._offset - 0.35)
       );
       const color = Cesium.Color.fromCssColorString(leg.color ?? CSV[leg.mode] ?? '#d8a24a');
 
@@ -1519,9 +1515,9 @@ export class Route3DPreview {
     if (btn) btn.textContent = CAM_LABEL[this._camMode];
     this._syncHeadingBtn();
 
-    const base = this._baseOffset ?? 28;
-    const offset =
-      this._camMode === 'overview' ? base + 8 : this._camMode === 'aerial' ? base : 1.6;
+    // 各機位的貼地抬升：總覽只需略高於地面，否則會明顯浮在路面上方
+    const lift = this._camMode === 'overview' ? 1.8 : this._camMode === 'aerial' ? 1.1 : 0.85;
+    const offset = this._floating ? (this._baseOffset ?? 26) + lift : lift;
     this._setOffset(offset);
 
     this._checkpoints?.forEach((e) => {

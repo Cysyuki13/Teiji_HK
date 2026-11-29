@@ -2,12 +2,25 @@ import { LoadingView } from './LoadingView.js';
 import { LocationAutocompleteView } from './LocationAutocompleteView.js';
 import { HKMapView } from './HKMapView.js';
 import { Location } from '../models/Location.js';
+import { modeIconHtml } from '../models/TransportMode.js';
 import { CONFIG } from '../config.js';
 
+// 規劃時可開關的交通方式（跟設定頁同一套 key）
+const FORM_MODES = [
+  { key: 'mtr', label: '港鐵', hint: '主幹線' },
+  { key: 'bus', label: '巴士', hint: '九巴／城巴' },
+  { key: 'minibus', label: '專線小巴', hint: '綠／紅小巴' },
+  { key: 'lrt', label: '輕鐵', hint: '屯元天' },
+  { key: 'walk', label: '步行', hint: '接駁短行' },
+  { key: 'taxi', label: '的士', hint: '實驗功能' },
+];
+
 export class EventFormView {
-  constructor({ onSubmit, onCancel }) {
+  constructor({ onSubmit, onCancel, settingsService = null }) {
     this.onSubmit = onSubmit;
     this.onCancel = onCancel;
+    this._settingsService = settingsService;
+    this._modes = this._defaultModes();
     this._originLocation = new Location(CONFIG.defaultOrigin);
     this._destLocation = null;
 
@@ -59,6 +72,38 @@ export class EventFormView {
     });
   }
 
+  /** 預設值沿用設定頁的交通方式偏好 */
+  _defaultModes() {
+    const out = {};
+    for (const m of FORM_MODES) {
+      const fallback = m.key !== 'taxi';
+      out[m.key] = this._settingsService ? !!this._settingsService.get('preferredModes')?.[m.key] : fallback;
+    }
+    return out;
+  }
+
+  _enabledModeKeys() {
+    return FORM_MODES.filter((m) => this._modes[m.key]).map((m) => m.key);
+  }
+
+  _modeListHtml() {
+    return FORM_MODES.map((m) => {
+      const on = !!this._modes[m.key];
+      return `
+        <label class="settings-mode-row form-mode-row ${on ? 'is-on' : 'is-off'}" data-form-mode="${m.key}">
+          <span class="settings-mode-icon">${modeIconHtml(m.key, { size: 24 })}</span>
+          <span class="settings-mode-text">
+            <span class="settings-mode-label">${m.label}</span>
+            <span class="settings-mode-desc">${m.hint}</span>
+          </span>
+          <span class="settings-toggle-wrap">
+            <input type="checkbox" data-form-mode-toggle="${m.key}" ${on ? 'checked' : ''} />
+            <span class="settings-toggle-ui" aria-hidden="true"></span>
+          </span>
+        </label>`;
+    }).join('');
+  }
+
   render() {
     return `
       <div class="card">
@@ -98,6 +143,17 @@ export class EventFormView {
           <input id="f-time" type="datetime-local" />
         </div>
 
+        <div class="field">
+          <div class="field-label-row">
+            <label style="margin-bottom:0">這次搜尋使用的交通方式</label>
+            <span class="form-mode-count" id="f-mode-count"></span>
+          </div>
+          <div class="form-mode-list" id="f-mode-list">
+            ${this._modeListHtml()}
+          </div>
+          <div class="form-mode-hint">關掉某種方式後，規劃就不會再搜尋該方式的任何路線。</div>
+        </div>
+
         <button class="btn btn-primary btn-block" id="btn-save">規劃並儲存</button>
         <button class="btn btn-ghost btn-block" id="btn-cancel">取消</button>
       </div>
@@ -135,6 +191,23 @@ export class EventFormView {
       }
     });
 
+    const modeList = root.querySelector('#f-mode-list');
+    const modeCount = root.querySelector('#f-mode-count');
+    const syncModeCount = () => {
+      const n = this._enabledModeKeys().length;
+      if (modeCount) modeCount.textContent = `${n} 種已開啟`;
+    };
+    modeList?.querySelectorAll('input[data-form-mode-toggle]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const key = input.dataset.formModeToggle;
+        this._modes[key] = input.checked;
+        input.closest('.form-mode-row')?.classList.toggle('is-on', input.checked);
+        input.closest('.form-mode-row')?.classList.toggle('is-off', !input.checked);
+        syncModeCount();
+      });
+    });
+    syncModeCount();
+
     const saveBtn = root.querySelector('#btn-save');
     saveBtn.addEventListener('click', async () => {
       const title = root.querySelector('#f-title').value.trim();
@@ -143,15 +216,25 @@ export class EventFormView {
         alert('請填寫名稱、選擇起點與目的地（可從下拉選單或地圖點選）、並設定時間');
         return;
       }
+      const modes = this._enabledModeKeys();
+      if (!modes.length) {
+        alert('至少要開啟一種交通方式，否則無法規劃路線');
+        return;
+      }
       saveBtn.disabled = true;
-      LoadingView.showDimmer('volorf', '正在計算最短時間…');
+      // 動畫照舊（volorf 三方塊），下方多一條進度條 + 目前在做什麼
+      const progress = LoadingView.showDimmer('volorf', '正在計算最短時間…', { progress: true });
       try {
-        await this.onSubmit({
-          title,
-          origin: this._originLocation,
-          destination: this._destLocation,
-          targetArrival: new Date(timeVal),
-        });
+        await this.onSubmit(
+          {
+            title,
+            origin: this._originLocation,
+            destination: this._destLocation,
+            targetArrival: new Date(timeVal),
+            modes,
+          },
+          { onProgress: (pct, label) => progress?.setProgress(pct, label) }
+        );
       } finally {
         LoadingView.hideDimmer();
         saveBtn.disabled = false;

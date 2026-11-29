@@ -34,6 +34,7 @@ export class EventDetailView {
   }
 
   render(event) {
+    this._stopChipTicker();
     this._event = event;
     this._expandedIds.clear();
 
@@ -325,6 +326,7 @@ export class EventDetailView {
       <div class="detail-topbar">
         <button type="button" class="btn btn-ghost btn-sm" id="btn-back">← 返回</button>
         <div class="detail-topbar-actions">
+          <span class="eta-fresh" id="eta-fresh" data-state="stale" title="實時班次最後更新時間">未更新</span>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-drawer" title="開啟/隱藏外部路徑資訊選單">路徑資訊</button>
         </div>
       </div>
@@ -357,7 +359,7 @@ export class EventDetailView {
 
         <div class="drawer-highlight-banner">
           <div class="drawer-highlight-label">最遲出發時間</div>
-          <div class="drawer-highlight-time">${activeIt?.latestDeparture ? fmt(activeIt.latestDeparture) : '—'}</div>
+          <div class="drawer-highlight-time" id="drawer-latest-departure">${activeIt?.latestDeparture ? fmt(activeIt.latestDeparture) : '—'}</div>
           <div class="drawer-highlight-sub">
             ${activeIt ? `${this._esc(activeIt.label)} · 約 ${activeIt.totalDuration ?? '—'} 分鐘` : '尚未選擇方案'}
           </div>
@@ -458,8 +460,84 @@ export class EventDetailView {
     }
   }
 
+  _fmtTime = (d) => (d ? d.toLocaleTimeString('zh-HK', { hour: '2-digit', minute: '2-digit' }) : '—');
+
+  _renderEtaChip() {
+    const el = this._pageRoot?.querySelector('#eta-fresh');
+    if (!el) return;
+    const t = this._event?.etasUpdatedAt;
+    if (!t || Number.isNaN(new Date(t).getTime())) {
+      el.textContent = '未更新';
+      el.dataset.state = 'stale';
+      return;
+    }
+    const ageSec = Math.max(0, Math.round((Date.now() - new Date(t).getTime()) / 1000));
+    let label;
+    if (ageSec < 5) label = '剛剛更新';
+    else if (ageSec < 60) label = `更新於 ${ageSec} 秒前`;
+    else label = `更新於 ${Math.round(ageSec / 60)} 分鐘前`;
+    el.textContent = label;
+    el.dataset.state = ageSec > 180 ? 'stale' : ageSec > 90 ? 'warn' : 'ok';
+  }
+
+  _startChipTicker() {
+    this._stopChipTicker();
+    this._chipTimer = setInterval(() => this._renderEtaChip(), 1000);
+  }
+
+  _stopChipTicker() {
+    if (this._chipTimer) {
+      clearInterval(this._chipTimer);
+      this._chipTimer = null;
+    }
+  }
+
+  /**
+   * 輪詢取得新班次後「就地更新」畫面上的時間，不重建整頁（保留地圖、展開狀態與捲動位置）。
+   */
+  applyLiveUpdate(event) {
+    if (!event || !this._pageRoot) return;
+    this._event = event;
+    const fmt = this._fmtTime;
+    for (const it of event.itineraries) {
+      const card = this._pageRoot.querySelector(`.itinerary-card[data-itinerary-id="${it.id}"]`);
+      if (!card) continue;
+
+      const arrive = card.querySelector('.it-summary-arrive strong');
+      if (arrive) arrive.textContent = fmt(it.estimatedArrival);
+      const depart = card.querySelector('.it-summary-depart');
+      if (depart) depart.textContent = `最遲出發 ${fmt(it.latestDeparture)}`;
+
+      const startNode = card.querySelector('.tl-start .tl-node-time');
+      if (startNode) startNode.textContent = fmt(it.segments?.[0]?.departAt ?? it.latestDeparture);
+      const endNode = card.querySelector('.tl-end .tl-node-time');
+      if (endNode) endNode.textContent = fmt(it.estimatedArrival);
+
+      card.querySelectorAll('.tl-leg').forEach((el, idx) => {
+        const seg = it.segments?.[idx];
+        if (!seg) return;
+        const timeEl = el.querySelector('.tl-leg-time');
+        if (timeEl) {
+          timeEl.textContent = fmt(seg.departAt) + (seg.arriveAt ? ` → ${fmt(seg.arriveAt)}` : '');
+        }
+        const etaEl = el.querySelector('.tl-leg-eta');
+        if (etaEl && seg.eta) {
+          etaEl.textContent = `${seg.isRealEta ? '實時' : '推算'} ${fmt(seg.eta)}`;
+        }
+      });
+    }
+
+    const active = event.chosenItinerary || event.bestItinerary;
+    const drawerTime = this._pageRoot.querySelector('#drawer-latest-departure');
+    if (drawerTime) drawerTime.textContent = active?.latestDeparture ? fmt(active.latestDeparture) : '—';
+
+    this._renderEtaChip();
+  }
+
   bind(root) {
     this._pageRoot = root;
+    this._renderEtaChip();
+    this._startChipTicker();
     this._mapView.bind(root);
     this._bindComboFilter(root);
 

@@ -1,9 +1,9 @@
 export const CONFIG = {
   // 應用版本：設定頁會顯示，並與 index.html 的 ?v= / sw.js 的 CACHE 保持一致
-  appVersion: 'v61',
+  appVersion: 'v66',
   appVersionDate: '2026-11-29',
   // 快取名稱（sw.js 內為字面值，兩邊要保持一致；設定頁用它算 3D 圖磚快取大小）
-  cacheNames: { app: 'teiji-hk-v61', tiles: 'teiji-3d-tiles-v1' },
+  cacheNames: { app: 'teiji-hk-v66', tiles: 'teiji-3d-tiles-v1' },
 
   // true = 啟用多模式動態最短時間規劃；false = 透過後端代理調用 Wheels Router
   useRealTransitApi: true,
@@ -45,7 +45,7 @@ export const CONFIG = {
   lrtRoutesCsv: 'data/lrt/light_rail_routes_and_stops.csv',
   lrtGraphJson: 'data/lrt/graph.json',
   nominatimApi: 'https://nominatim.openstreetmap.org/search',
-  osrmWalkApi: 'https://router.project-osrm.org/route/v1/foot',
+  osrmWalkApi: 'https://routing.openstreetmap.de/routed-foot/route/v1/driving',
   // 公開 CORS 代理（多數已失效：corsproxy.io 要 key、allorigins 對雙重編碼回 400）
   corsProxies: ['https://api.allorigins.win/raw?url='],
   // 搜尋／規劃用的資料源全部自帶 CORS，預設不再經代理，免得每次失敗都在 console 噴錯
@@ -72,6 +72,11 @@ export const CONFIG = {
     avatarNativeHeight: 1.75,
     // 相機是否跟著行進方向轉（false = 鎖定正北，畫面不會一路旋轉）
     cameraFollowHeading: false,
+    // 貼地補正（米）：地政總署 3D 圖磚不含車道路面，直接貼圖磚表面看起來
+    // 會浮在景物上方，略為下壓可以貼回畫面上的路邊
+    pathOffset: 0.85,
+    // 完全取不到地形高度時的懸浮高度（避免整條線埋進地底）
+    floatingPathOffset: 26,
     // 播放速度滑桿：0–100 以指數映射 speedMin → speedMax
     speedMin: 0.02,
     speedMax: 1,

@@ -204,7 +204,7 @@ export class SettingsView {
             <span class="settings-mode-icon">🔔</span>
             <span class="settings-mode-text">
               <span class="settings-mode-label">出發提醒通知</span>
-              <span class="settings-mode-desc">在最遲出發前推送提醒</span>
+              <span class="settings-mode-desc">在最遲出發前提醒（需保持 App 開著，網頁版無法背景推送）</span>
             </span>
             <span class="settings-toggle-wrap">
               <input type="checkbox" data-setting-bool="notificationsEnabled" ${s.notificationsEnabled ? 'checked' : ''} />

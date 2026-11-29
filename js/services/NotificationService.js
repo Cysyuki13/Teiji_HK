@@ -97,9 +97,9 @@ export class NotificationService {
 
       const t = setTimeout(() => {
         const body =
-          lead === 0
+          (lead === 0
             ? `現在出門才能準時到達「${event.title}」`
-            : `還有 ${lead} 分鐘就要出門了（${event.title}）`;
+            : `還有 ${lead} 分鐘就要出門了（${event.title}）`) + '（頁面開啟時提醒）';
         if (Notification.permission === 'granted') {
           new Notification(`⏰ ${event.title}`, { body });
         }

@@ -2,6 +2,7 @@ import { Itinerary } from '../models/Itinerary.js';
 import { RouteSegment } from '../models/RouteSegment.js';
 import { Location } from '../models/Location.js';
 import { TransportMode } from '../models/TransportMode.js';
+import { IS_LOCAL_DEV } from './RuntimeEnv.js';
 import { CONFIG } from '../config.js';
 import { HK_MTR_STATIONS, HK_MTR_LINE_EDGES, HK_KMB_ROUTES_DATA, HK_LRT_STOPS, HK_LRT_EDGES } from '../data/hkStations.js';
 import { KmbStopSeqService } from './KmbStopSeqService.js';
@@ -30,8 +31,10 @@ export class RoutePlanningService {
   }
 
   _modeEnabled(mode) {
+    const m = String(mode || '').toLowerCase();
+    if (this._modeOverride) return this._modeOverride.has(m);
     if (!this.settingsService) return true;
-    return this.settingsService.isModeEnabled(mode);
+    return this.settingsService.isModeEnabled(m);
   }
 
   _walkingSpeedMpm() {
@@ -41,11 +44,41 @@ export class RoutePlanningService {
     return CONFIG.walkingSpeed;
   }
 
-  async plan(origin, destination, { arriveBy = null } = {}) {
-    if (!CONFIG.useRealTransitApi) {
-      return this._realPlan(origin, destination, arriveBy);
+  /**
+   * @param {object} [opts]
+   * @param {Date|null} [opts.arriveBy]
+   * @param {string[]|null} [opts.modes] 這次規劃要用的交通方式（不傳 = 沿用設定）
+   * @param {(pct:number, label:string)=>void} [opts.onProgress] 進度回報（0–100）
+   */
+  async plan(origin, destination, { arriveBy = null, modes = null, onProgress = null } = {}) {
+    this._modeOverride = Array.isArray(modes) && modes.length ? new Set(modes.map((m) => String(m).toLowerCase())) : null;
+    this._onProgress = typeof onProgress === 'function' ? onProgress : null;
+    this._p(2, '準備搜尋路線…');
+    try {
+      if (!CONFIG.useRealTransitApi) {
+        return await this._realPlan(origin, destination, arriveBy);
+      }
+      const res = await this._multimodalGraphPlan(origin, destination);
+      this._p(100, '完成');
+      return res;
+    } finally {
+      this._modeOverride = null;
+      this._onProgress = null;
     }
-    return this._multimodalGraphPlan(origin, destination);
+  }
+
+  /** 進度回報：同一百分比只發一次，避免洗版 */
+  _p(pct, label) {
+    if (!this._onProgress) return;
+    const p = Math.max(0, Math.min(100, Math.round(pct)));
+    if (p === this._lastPct && label === this._lastLabel) return;
+    this._lastPct = p;
+    this._lastLabel = label;
+    try {
+      this._onProgress(p, label);
+    } catch {
+      /* 進度顯示不應影響規劃 */
+    }
   }
 
   async _realPlan(origin, destination, arriveBy) {
@@ -146,13 +179,16 @@ export class RoutePlanningService {
     const directDist = safeOrigin.distanceTo(destination) ?? 3000;
     const candidates = [];
 
+    this._p(6, '載入九巴路網…');
     try {
       await this._ensureKmbNetworkLoaded();
+      this._p(16, '路網已載入');
     } catch (err) {
       console.warn('[RoutePlanning] KMB API load failed, minibus-only fallback:', err?.message || err);
       this._hydrateMinibusOnlyFallback();
     }
 
+    this._p(18, '計算步行方案…');
     // 1. 短距離步行（若距離合理則為可行方案；若過遠則仍列出但標記為不建議）
     if (this._modeEnabled('walk') && directDist <= 1200) {
       const walkCheck = this._evaluateWalk(safeOrigin, destination, 1200);
@@ -178,6 +214,7 @@ export class RoutePlanningService {
     // 若起點／終點本身就是（或名稱匹配）港鐵站，優先 snap 成唯一站，只產生一條純港鐵路徑，
     // 避免「附近 2 站 × 2 站」組合成多條重複「港鐵 + 步行」路徑。
     // 例：油塘 → 旺角 應只出現一條「油塘（觀塘綫）→ 旺角」，沒有多餘步行版。
+    this._p(22, '計算港鐵方案…');
     const snappedOrigin = this._modeEnabled('mtr') ? this._snapToExactMtrStation(safeOrigin) : null;
     const snappedDest = this._modeEnabled('mtr') ? this._snapToExactMtrStation(destination) : null;
 
@@ -429,7 +466,10 @@ export class RoutePlanningService {
         limit: 20,
       }).filter((kmb) => (kmb.mode === 'minibus' ? allowMinibus : allowBus));
 
+      let busTick = 0;
       for (const kmb of directKmbRoutes) {
+        busTick += 1;
+        this._p(30 + (busTick / Math.max(1, directKmbRoutes.length)) * 16, `計算巴士方案 ${kmb.route}…`);
         const segs = await this._buildKmbSegments(safeOrigin, destination, kmb);
         const modePrefix = kmb.mode === 'minibus' ? '專線小巴' : '九巴';
         candidates.push(
@@ -442,14 +482,19 @@ export class RoutePlanningService {
     }
 
     // 4. 港鐵 + 專線小巴 / 港鐵 + 九巴 / 跨站多模式接駁（至少產生多條可比較方案，涵蓋 MTR+小巴、MTR+巴士等）
+    this._p(48, '尋找轉乘樞紐…');
     const hubSearchList = this._modeEnabled('mtr')
       ? this._findNearbyMtrStations(destination, 6500, 6)
       : [];
     const feederByMode = new Map(); // key: `${mode}:${hubCode}:${route}` -> best candidate
 
     if (this._modeEnabled('mtr') && (allowBus || allowMinibus)) {
+    const hubTotal = Math.max(1, originMtrList.slice(0, 2).length * hubSearchList.length);
+    let hubTick = 0;
     for (const oSt of originMtrList.slice(0, 2)) {
       for (const hubMtr of hubSearchList) {
+        hubTick += 1;
+        this._p(50 + (hubTick / hubTotal) * 34, '計算港鐵轉乘組合…');
         if (oSt.station.code === hubMtr.station.code) continue;
         const railPath = this._dijkstraMtr(oSt.station.code, hubMtr.station.code);
         if (!railPath) continue;
@@ -538,6 +583,7 @@ export class RoutePlanningService {
       }
     }
 
+    this._p(84, '彙總接駁方案…');
     // 保留所有找到的接駁方案（去重後已在 feederByMode）
     const allFeeders = [...feederByMode.values()].sort((a, b) => a.estTotalMin - b.estTotalMin);
     for (const f of allFeeders) {
@@ -550,6 +596,7 @@ export class RoutePlanningService {
     }
     } // end mtr + feeder modes
 
+    this._p(86, '補充接駁方案…');
     // 5. 若可行方案仍少於 3 條，補充其他合理接駁／巴士方案（如 巴士 + 步行 或 小巴 + 步行）
     const practicalCount = candidates.filter((c) => !c.isImpracticalWalk).length;
     if (practicalCount < 3 && (allowBus || allowMinibus)) {
@@ -651,6 +698,7 @@ export class RoutePlanningService {
       );
     }
 
+    this._p(90, '整理路線方案…');
     // 去重（完全相同的路段序列）
     const unique = [];
     const seenKeys = new Set();
@@ -669,6 +717,7 @@ export class RoutePlanningService {
     const maxPaths = this._getMaxPaths();
     const selected = this._selectBestPathsPerBus(unique, maxPaths);
 
+    this._p(95, '抓取實時班次…');
     await this._populateEtas(selected);
     return selected;
   }
@@ -1118,7 +1167,7 @@ export class RoutePlanningService {
    */
   async _fetchKmbJson(path) {
     // Prefer local dev proxy (/api/kmb) — no browser CORS
-    const proxyBase = CONFIG.kmbProxyBase; // e.g. '/api/kmb'
+    const proxyBase = IS_LOCAL_DEV ? CONFIG.kmbProxyBase : null; // 靜態托管沒有代理
     if (proxyBase) {
       try {
         const res = await fetch(`${proxyBase}${path}`, { headers: { Accept: 'application/json' } });

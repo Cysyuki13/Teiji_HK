@@ -55,10 +55,49 @@ export class LoadingView {
     `;
   }
 
-  static showDimmer(variant = 'volorf', message = '正在計算最短時間…') {
+  /**
+   * 全螢幕載入遮罩。原有的動畫保持不變，另外可以在下方掛一條進度。
+   * @param {string} variant volorf / orbit / bars
+   * @param {string} message 主標題
+   * @param {{progress?: boolean}} [opts] progress=true 時回傳 {setProgress}
+   * @returns {{setProgress:(pct:number, label?:string)=>void, hide:()=>void}|null}
+   */
+  static showDimmer(variant = 'volorf', message = '正在計算最短時間…', { progress = false } = {}) {
     this.hideDimmer();
     document.body.insertAdjacentHTML('beforeend', this.render(variant, message, { overlay: true }));
     document.body.classList.add('hk-modal-open');
+    if (!progress) return null;
+
+    const overlay = document.querySelector('.hk-loader--overlay');
+    const card = overlay?.querySelector('.hk-loader-card') ?? overlay;
+    if (!card) return null;
+    card.insertAdjacentHTML(
+      'beforeend',
+      `<div class="hk-progress" data-hk-progress>
+        <div class="hk-progress-track"><span class="hk-progress-fill" data-hk-progress-fill></span></div>
+        <div class="hk-progress-meta">
+          <span class="hk-progress-step" data-hk-progress-step>準備中…</span>
+          <span class="hk-progress-pct" data-hk-progress-pct>0%</span>
+        </div>
+      </div>`
+    );
+
+    const fill = overlay.querySelector('[data-hk-progress-fill]');
+    const pctEl = overlay.querySelector('[data-hk-progress-pct]');
+    const stepEl = overlay.querySelector('[data-hk-progress-step]');
+    const handle = {
+      setProgress(pct, label) {
+        const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+        if (fill) fill.style.width = `${p}%`;
+        if (pctEl) pctEl.textContent = `${p}%`;
+        if (stepEl && label) stepEl.textContent = label;
+        return p;
+      },
+      hide() {
+        LoadingView.hideDimmer();
+      },
+    };
+    return handle;
   }
 
   static hideDimmer() {
